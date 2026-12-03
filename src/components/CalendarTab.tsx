@@ -326,6 +326,31 @@ export function CalendarTab({ events, settings, onAdd, onDelete, onUpdate }: Pro
     return map;
   }, [events]);
 
+  // ── Nächste 7 Tage (Monatsansicht) ──
+  // Mehrtägige Termine erscheinen nur einmal: am ersten Tag, bzw. heute, wenn sie schon laufen.
+  const upcoming = useMemo(() => {
+    const start = todayStr();
+    const days: { date: string; events: CalendarEvent[] }[] = [];
+    for (let i = 0; i < 7; i++) {
+      const ds = addDays(start, i);
+      const evts = (eventsByDate.get(ds) ?? [])
+        .filter(e => e.date === ds || (i === 0 && e.date < ds))
+        .sort((a, b) => (a.timeStart ?? '').localeCompare(b.timeStart ?? ''));
+      if (evts.length) days.push({ date: ds, events: evts });
+    }
+    return days;
+  }, [eventsByDate]);
+
+  const upcomingDayLabel = (ds: string) => {
+    const t = todayStr();
+    if (ds === t) return 'Heute';
+    if (ds === addDays(t, 1)) return 'Morgen';
+    return new Date(ds + 'T00:00:00').toLocaleDateString('de-DE', { weekday: 'short', day: 'numeric', month: 'short' });
+  };
+
+  const personDot = (p: CalendarPerson) =>
+    p === 'person1' ? P1_DOT : p === 'person2' ? P2_DOT : p === 'both' ? PB_DOT : AB_DOT;
+
   // ── Month helpers ──
   const today     = todayStr();
   const daysInMon = new Date(year, month + 1, 0).getDate();
@@ -437,6 +462,39 @@ export function CalendarTab({ events, settings, onAdd, onDelete, onUpdate }: Pro
           <div className="flex items-center gap-1.5"><span className={`w-2.5 h-2.5 rounded-full ${P2_DOT}`} /><span className="text-xs text-gray-500">{settings.person2Name}</span></div>
           <div className="flex items-center gap-1.5"><span className={`w-2.5 h-2.5 rounded-full ${PB_DOT}`} /><span className="text-xs text-gray-500">Zusammen</span></div>
           <div className="flex items-center gap-1.5"><span className={`w-2.5 h-2.5 rounded-full ${AB_DOT}`} /><span className="text-xs text-gray-500">Abfall</span></div>
+        </div>
+
+        {/* Nächste 7 Tage */}
+        <div className="mt-6">
+          <h3 className="text-sm font-semibold text-gray-600 mb-2 px-1">Nächste 7 Tage</h3>
+          {upcoming.length === 0 ? (
+            <p className="text-sm text-gray-400 px-1">Keine Termine</p>
+          ) : (
+            <div className="space-y-3">
+              {upcoming.map(({ date, events: evts }) => (
+                <div key={date}>
+                  <p className="text-xs font-medium text-gray-400 mb-1 px-1">{upcomingDayLabel(date)}</p>
+                  <div className="bg-white rounded-xl border border-gray-100 shadow-sm divide-y divide-gray-50 overflow-hidden">
+                    {evts.map(evt => (
+                      <button key={evt.id}
+                        onClick={() => { setDay(date); setView('day'); setShowAdd(false); setEditing(null); }}
+                        className="w-full flex items-center gap-3 px-3 py-2.5 text-left hover:bg-gray-50 transition-colors">
+                        <span className={`w-2.5 h-2.5 rounded-full flex-shrink-0 ${personDot(evt.person)}`} />
+                        <span className="flex-1 min-w-0 text-sm text-gray-800 truncate">{evt.title}</span>
+                        <span className="text-xs text-gray-400 flex-shrink-0">
+                          {evt.dateEnd
+                            ? `bis ${fmtShortDate(evt.dateEnd)}`
+                            : evt.timeStart
+                              ? `${evt.timeStart.slice(0, 5)}${evt.timeEnd ? `–${evt.timeEnd.slice(0, 5)}` : ''}`
+                              : 'ganztägig'}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       </div>
     );

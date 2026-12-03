@@ -1,4 +1,4 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useMemo } from 'react';
 import { Camera, X, FileText } from 'lucide-react';
 import { Expense, PersonId, CategoryId, Settings } from '../types';
 import { USER_CATEGORIES } from '../constants';
@@ -10,7 +10,22 @@ interface Props {
   onDone:          () => void;
   initialExpense?: Expense;
   onUpdate?:       (expense: Expense) => void;
+  /** Bisherige Ausgaben: liefern Beschreibungs-Vorschläge und die passende Kategorie */
+  pastExpenses?:   Expense[];
+  /** 'tab': über der Navigationsleiste; 'modal': Vollbild ohne Leiste */
+  layout?:         'tab' | 'modal';
 }
+
+/** Wer auf diesem Gerät zuletzt bezahlt hat — meist die Person, der das Handy gehört. */
+const LAST_PAID_BY_KEY = 'catriver_last_paid_by';
+function lastPaidBy(): PersonId {
+  try {
+    const v = localStorage.getItem(LAST_PAID_BY_KEY);
+    return v === 'person2' ? 'person2' : 'person1';
+  } catch { return 'person1'; }
+}
+
+const normalize = (t: string) => t.trim().toLocaleLowerCase('de-DE');
 
 function compressImage(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -38,12 +53,14 @@ function compressImage(file: File): Promise<string> {
   });
 }
 
-export function AddExpenseForm({ settings, onAdd, onDone, initialExpense, onUpdate }: Props) {
+export function AddExpenseForm({ settings, onAdd, onDone, initialExpense, onUpdate, pastExpenses = [], layout = 'tab' }: Props) {
   const isEdit = !!initialExpense;
   const [description, setDescription] = useState(initialExpense?.description ?? '');
   const [amount, setAmount] = useState(initialExpense ? String(initialExpense.amount) : '');
   const [categoryId, setCategoryId] = useState<CategoryId>(initialExpense?.categoryId ?? 'sonstiges');
-  const [paidBy, setPaidBy] = useState<PersonId>(initialExpense?.paidBy ?? 'person1');
+  const [paidBy, setPaidBy] = useState<PersonId>(() => initialExpense?.paidBy ?? lastPaidBy());
+  // Kategorie nur automatisch vorschlagen, solange niemand selbst eine gewählt hat
+  const [categoryTouched, setCategoryTouched] = useState(isEdit);
   const [splitMode, setSplitMode] = useState<'half' | 'custom'>(
     initialExpense ? (initialExpense.splitRatio === 0.5 ? 'half' : 'custom') : 'half'
   );
@@ -87,6 +104,32 @@ export function AddExpenseForm({ settings, onAdd, onDone, initialExpense, onUpda
 
   const receiptIsPdf = receiptImage?.startsWith('data:application/pdf');
 
+  // Beschreibung → Kategorie der jüngsten Ausgabe mit gleicher Beschreibung;
+  // dazu die häufigsten Beschreibungen als Vorschlagsliste
+  const { categoryByDescription, suggestions } = useMemo(() => {
+    const byDesc = new Map<string, CategoryId>();
+    const count  = new Map<string, { text: string; n: number }>();
+    const sorted = [...pastExpenses]
+      .filter(e => e.categoryId !== 'ausgleich')
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    for (const e of sorted) {
+      const key = normalize(e.description);
+      if (!key) continue;
+      if (!byDesc.has(key)) byDesc.set(key, e.categoryId);
+      const c = count.get(key);
+      if (c) c.n++; else count.set(key, { text: e.description.trim(), n: 1 });
+    }
+    const top = [...count.values()].sort((a, b) => b.n - a.n).slice(0, 50).map(c => c.text);
+    return { categoryByDescription: byDesc, suggestions: top };
+  }, [pastExpenses]);
+
+  const handleDescription = (value: string) => {
+    setDescription(value);
+    if (categoryTouched) return;
+    const cat = categoryByDescription.get(normalize(value));
+    if (cat) setCategoryId(cat);
+  };
+
   const validate = () => {
     const errs: Record<string, string> = {};
     if (!description.trim()) errs.description = 'Bitte eine Beschreibung eingeben';
@@ -112,25 +155,15 @@ export function AddExpenseForm({ settings, onAdd, onDone, initialExpense, onUpda
       hasReceipt,
       createdAt:   isEdit ? initialExpense!.createdAt : new Date().toISOString(),
     };
-    if (isEdit && onUpdate) { onUpdate(expense); } else { onAdd(expense); }
+    if (isEdit && onUpdate) { onUpdate(expense); } else {
+      onAdd(expense);
+      try { localStorage.setItem(LAST_PAID_BY_KEY, paidBy); } catch { /* privater Modus */ }
+    }
     onDone();
   };
 
   return (
-    <div className="space-y-5 pb-6">
-      {/* Description */}
-      <div>
-        <label className="text-sm font-medium text-gray-600 block mb-1.5">Beschreibung *</label>
-        <input
-          type="text"
-          value={description}
-          onChange={e => setDescription(e.target.value)}
-          placeholder="z.B. Wocheneinkauf Rewe"
-          className={`w-full border rounded-xl px-4 py-3 focus:outline-none focus:ring-2 focus:ring-slate-500 ${errors.description ? 'border-red-400' : 'border-gray-200'}`}
-        />
-        {errors.description && <p className="text-red-500 text-xs mt-1">{errors.description}</p>}
-      </div>
-
+    <div className={`space-y-5 ${layout === 'tab' ? 'pb-24' : 'pb-6'}`}>
       {/* Amount */}
       <div>
         <label className="text-sm font-medium text-gray-600 block mb-1.5">Betrag *</label>
@@ -139,6 +172,7 @@ export function AddExpenseForm({ settings, onAdd, onDone, initialExpense, onUpda
           <input
             type="text"
             inputMode="decimal"
+            autoFocus={!isEdit}
             value={amount}
             onChange={e => setAmount(e.target.value)}
             placeholder="0,00"
@@ -146,6 +180,24 @@ export function AddExpenseForm({ settings, onAdd, onDone, initialExpense, onUpda
           />
         </div>
         {errors.amount && <p className="text-red-500 text-xs mt-1">{errors.amount}</p>}
+      </div>
+
+      {/* Description */}
+      <div>
+        <label className="text-sm font-medium text-gray-600 block mb-1.5">Beschreibung *</label>
+        <input
+          type="text"
+          value={description}
+          onChange={e => handleDescription(e.target.value)}
+          list="expense-description-suggestions"
+          autoComplete="off"
+          placeholder="z.B. Wocheneinkauf Rewe"
+          className={`w-full border rounded-xl px-4 py-3 focus:outline-none focus:ring-2 focus:ring-slate-500 ${errors.description ? 'border-red-400' : 'border-gray-200'}`}
+        />
+        <datalist id="expense-description-suggestions">
+          {suggestions.map(t => <option key={t} value={t} />)}
+        </datalist>
+        {errors.description && <p className="text-red-500 text-xs mt-1">{errors.description}</p>}
       </div>
 
       {/* Category */}
@@ -156,7 +208,7 @@ export function AddExpenseForm({ settings, onAdd, onDone, initialExpense, onUpda
             <button
               key={cat.id}
               type="button"
-              onClick={() => setCategoryId(cat.id)}
+              onClick={() => { setCategoryId(cat.id); setCategoryTouched(true); }}
               className={`flex flex-col items-center gap-1 p-2.5 rounded-xl border-2 transition-all ${
                 categoryId === cat.id
                   ? 'border-slate-600 bg-slate-100'
@@ -336,14 +388,25 @@ export function AddExpenseForm({ settings, onAdd, onDone, initialExpense, onUpda
         />
       </div>
 
-      {/* Submit */}
-      <button
-        type="button"
-        onClick={handleSubmit}
-        className="w-full bg-slate-700 hover:bg-slate-800 active:bg-slate-900 text-white rounded-xl py-4 font-semibold text-lg transition-colors shadow-md"
+      {/* Submit — bleibt beim Scrollen sichtbar. Im Tab scrollt das Dokument,
+          darum fest über der Navigationsleiste; im Vollbild-Bearbeiten klebt er
+          am unteren Rand des scrollenden Containers. */}
+      <div
+        className={layout === 'tab'
+          ? 'fixed z-30 left-0 right-0 max-w-md mx-auto px-4 pt-3 pb-3 bg-gradient-to-t from-gray-50 via-gray-50 to-transparent'
+          : 'sticky z-10 -mx-4 px-4 pt-3 pb-1 bg-gradient-to-t from-white via-white to-transparent'}
+        style={{ bottom: layout === 'tab'
+          ? 'calc(env(safe-area-inset-bottom) + 62px)' // direkt auf der Leiste (62 px + Safe Area)
+          : 'calc(env(safe-area-inset-bottom) + 8px)' }}
       >
-        {isEdit ? 'Änderungen speichern' : 'Ausgabe hinzufügen'}
-      </button>
+        <button
+          type="button"
+          onClick={handleSubmit}
+          className="w-full bg-slate-700 hover:bg-slate-800 active:bg-slate-900 text-white rounded-xl py-4 font-semibold text-lg transition-colors shadow-md"
+        >
+          {isEdit ? 'Änderungen speichern' : 'Ausgabe hinzufügen'}
+        </button>
+      </div>
     </div>
   );
 }

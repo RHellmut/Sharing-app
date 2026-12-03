@@ -39,11 +39,6 @@ export function ShoppingList({ items, onAdd, onToggle, onDelete, onReset }: Prop
   if (items.length === 0) {
     return (
       <div className="flex flex-col h-full">
-        <div className="flex-1 flex flex-col items-center justify-center text-gray-400 py-16">
-          <span className="text-5xl mb-3">🛒</span>
-          <p className="font-medium text-gray-500">Liste ist leer</p>
-          <p className="text-sm mt-1">Füge deinen ersten Artikel hinzu</p>
-        </div>
         <InputBar
           ref={inputRef}
           value={input}
@@ -51,12 +46,26 @@ export function ShoppingList({ items, onAdd, onToggle, onDelete, onReset }: Prop
           onKeyDown={handleKeyDown}
           onAdd={handleAdd}
         />
+        <div className="flex-1 flex flex-col items-center justify-center text-gray-400 py-16">
+          <span className="text-5xl mb-3">🛒</span>
+          <p className="font-medium text-gray-500">Liste ist leer</p>
+          <p className="text-sm mt-1">Füge deinen ersten Artikel hinzu</p>
+        </div>
       </div>
     );
   }
 
   return (
     <div className="flex flex-col h-full">
+      {/* Eingabe oben: bleibt sichtbar, auch wenn die Liste lang ist und die Tastatur offen */}
+      <InputBar
+        ref={inputRef}
+        value={input}
+        onChange={setInput}
+        onKeyDown={handleKeyDown}
+        onAdd={handleAdd}
+      />
+
       {/* Item list */}
       <div className="flex-1 overflow-y-auto space-y-2 pb-2">
         {unchecked.map(item => (
@@ -109,15 +118,6 @@ export function ShoppingList({ items, onAdd, onToggle, onDelete, onReset }: Prop
           )}
         </div>
       </div>
-
-      {/* Input */}
-      <InputBar
-        ref={inputRef}
-        value={input}
-        onChange={setInput}
-        onKeyDown={handleKeyDown}
-        onAdd={handleAdd}
-      />
     </div>
   );
 }
@@ -165,7 +165,7 @@ const InputBar = React.forwardRef<HTMLInputElement, {
   onKeyDown: (e: React.KeyboardEvent) => void;
   onAdd: () => void;
 }>(({ value, onChange, onKeyDown, onAdd }, ref) => (
-  <div className="border-t border-gray-100 pt-3 pb-1">
+  <div className="pb-3">
     <div className="flex gap-2">
       <input
         ref={ref}
@@ -179,6 +179,7 @@ const InputBar = React.forwardRef<HTMLInputElement, {
       <button
         onClick={onAdd}
         disabled={!value.trim()}
+        aria-label="Artikel hinzufügen"
         className="w-12 h-12 bg-slate-700 hover:bg-slate-800 disabled:opacity-40 text-white rounded-xl flex items-center justify-center transition-colors flex-shrink-0"
       >
         <Plus size={22} />

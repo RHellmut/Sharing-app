@@ -68,20 +68,10 @@ export function KassensturzPeriod({ kassensturz, prevCreatedAt, expenses, settin
       <div className="px-4 py-3 bg-amber-50 border-b border-amber-100">
         <div className="flex items-start justify-between gap-3">
           <div className="min-w-0">
-            <p className="text-sm font-semibold text-amber-800 truncate">
-              Kassensturz vom {endLabel}
-            </p>
-            <p className="text-xs text-amber-600 mt-0.5">
+            <p className="text-[11px] font-medium uppercase tracking-wide text-amber-600">Kassensturz</p>
+            <p className="text-sm font-semibold text-amber-800 mt-0.5">
               {startLabel} – {endLabel}
             </p>
-            <div className="flex items-center gap-3 mt-1">
-              <span className="text-xs text-gray-500">{real.length} Einträge</span>
-              <span className="text-xs font-medium text-gray-700">{formatCurrency(total)}</span>
-              <span className={`text-xs ${balance.amount >= 0.01 ? 'text-amber-700' : 'text-slate-600'}`}>
-                {balanceLabel}
-              </span>
-            </div>
-            {pdfError && <p className="text-xs text-red-600 mt-1">{pdfError}</p>}
           </div>
 
           {/* Action buttons */}
@@ -102,6 +92,15 @@ export function KassensturzPeriod({ kassensturz, prevCreatedAt, expenses, settin
             </button>
           </div>
         </div>
+
+        <div className="flex items-center gap-x-3 gap-y-0.5 mt-1.5 flex-wrap">
+          <span className="text-xs text-gray-500">{real.length} Einträge</span>
+          <span className="text-xs font-medium text-gray-700">{formatCurrency(total)}</span>
+          <span className={`text-xs ${balance.amount >= 0.01 ? 'text-amber-700' : 'text-slate-600'}`}>
+            {balanceLabel}
+          </span>
+        </div>
+        {pdfError && <p className="text-xs text-red-600 mt-1">{pdfError}</p>}
 
         {/* Delete confirmation */}
         {confirming && (

@@ -23,3 +23,8 @@ body {
 .scrollbar-hide::-webkit-scrollbar {
   display: none;
 }
+
+/* Vorschlagslisten (datalist) ohne Chromium-Dropdown-Pfeil — iOS zeigt Vorschläge über der Tastatur */
+input[list]::-webkit-calendar-picker-indicator {
+  display: none !important;
+}

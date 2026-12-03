@@ -18,6 +18,7 @@ const WorldTravel = lazy(() =>
 import { expensesThisMonth, totalExpenses, formatCurrency } from './calculations';
 import { CATEGORIES } from './constants';
 import { CategoryIcon } from './components/CategoryIcon';
+import { CategoryBreakdown } from './components/CategoryBreakdown';
 
 type Tab = 'overview' | 'add' | 'history' | 'shopping' | 'fixkosten' | 'calendar' | 'dokumente';
 
@@ -133,10 +134,14 @@ export default function App() {
         </div>
         <button
           onClick={() => setShowWorldTravel(true)}
-          className="flex-1 min-w-0 flex items-center justify-center gap-1.5 bg-gradient-to-r from-sky-500 to-cyan-500 text-white rounded-full py-2 px-3 shadow-sm hover:from-sky-600 hover:to-cyan-600 transition-colors"
+          className="flex-1 min-w-0 flex items-center justify-center gap-2 bg-gradient-to-r from-sky-500 to-cyan-500 text-white rounded-full py-1.5 px-3 shadow-sm hover:from-sky-600 hover:to-cyan-600 transition-colors"
         >
-          <Globe size={15} className="flex-shrink-0" />
-          <span className="text-xs font-semibold truncate">Lisl&apos;s World Travel</span>
+          <Globe size={16} className="flex-shrink-0" />
+          {/* Zweizeilig, damit der Name auch auf schmalen Handys ganz zu lesen ist */}
+          <span className="flex flex-col items-start leading-tight min-w-0">
+            <span className="text-[10px] font-medium opacity-90">Lisl&apos;s</span>
+            <span className="text-xs font-semibold whitespace-nowrap">World Travel</span>
+          </span>
         </button>
         <NotificationBell />
         <button
@@ -188,34 +193,10 @@ export default function App() {
             </div>
 
             {/* Category breakdown */}
-            {activeExpenses.filter(e => e.categoryId !== 'ausgleich').length > 0 && (
+            {activeExpenses.some(e => e.categoryId !== 'ausgleich') && (
               <div className="bg-white rounded-xl p-4 shadow-sm border border-gray-100">
                 <h3 className="text-sm font-semibold text-gray-600 mb-3">Aufschlüsselung nach Kategorie</h3>
-                <div className="space-y-2.5">
-                  {CATEGORIES.filter(c => c.id !== 'ausgleich').map(cat => {
-                    const catExpenses = activeExpenses.filter(e => e.categoryId === cat.id);
-                    if (!catExpenses.length) return null;
-                    const total = totalExpenses(catExpenses);
-                    const periodTotal = totalExpenses(activeExpenses.filter(e => e.categoryId !== 'ausgleich'));
-                    const pct = Math.round((total / periodTotal) * 100);
-                    return (
-                      <div key={cat.id} className="flex items-center gap-2">
-                        <span className="w-6 h-6 flex-shrink-0 flex items-center justify-center">
-                          <CategoryIcon cat={cat} imgClassName="w-5 h-5" />
-                        </span>
-                        <div className="flex-1">
-                          <div className="flex justify-between text-xs mb-0.5">
-                            <span className="text-gray-600">{cat.label}</span>
-                            <span className="font-medium text-gray-800">{formatCurrency(total)}</span>
-                          </div>
-                          <div className="h-1.5 bg-gray-100 rounded-full overflow-hidden">
-                            <div className="h-full bg-slate-500 rounded-full" style={{ width: `${pct}%` }} />
-                          </div>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
+                <CategoryBreakdown expenses={activeExpenses.filter(e => e.categoryId !== 'ausgleich')} />
               </div>
             )}
 
@@ -315,6 +296,7 @@ export default function App() {
             settings={settings}
             onAdd={addExpense}
             onDone={() => setTab('overview')}
+            pastExpenses={expenses}
           />
         )}
 
@@ -356,30 +338,7 @@ export default function App() {
                       <h3 className="text-sm font-semibold text-gray-600">Gesamtübersicht – alle Kassenstürze</h3>
                       <p className="text-xl font-bold text-gray-800 mt-1">{formatCurrency(grandTotal)}</p>
                       <p className="text-xs text-gray-400 mt-0.5 mb-3">{settled.length} abgerechnete Ausgaben</p>
-                      <div className="space-y-2.5">
-                        {CATEGORIES.filter(c => c.id !== 'ausgleich').map(cat => {
-                          const catExpenses = settled.filter(e => e.categoryId === cat.id);
-                          if (!catExpenses.length) return null;
-                          const total = totalExpenses(catExpenses);
-                          const pct = Math.round((total / grandTotal) * 100);
-                          return (
-                            <div key={cat.id} className="flex items-center gap-2">
-                              <span className="w-6 h-6 flex-shrink-0 flex items-center justify-center">
-                                <CategoryIcon cat={cat} imgClassName="w-5 h-5" />
-                              </span>
-                              <div className="flex-1">
-                                <div className="flex justify-between text-xs mb-0.5">
-                                  <span className="text-gray-600">{cat.label}</span>
-                                  <span className="font-medium text-gray-800">{formatCurrency(total)}</span>
-                                </div>
-                                <div className="h-1.5 bg-gray-100 rounded-full overflow-hidden">
-                                  <div className="h-full bg-slate-500 rounded-full" style={{ width: `${pct}%` }} />
-                                </div>
-                              </div>
-                            </div>
-                          );
-                        })}
-                      </div>
+                      <CategoryBreakdown expenses={settled} />
                     </div>
                   );
                 })()}
@@ -561,6 +520,7 @@ export default function App() {
               onAdd={addExpense}
               onDone={() => setEditingExpense(null)}
               initialExpense={editingExpense}
+              layout="modal"
               onUpdate={expense => { updateExpense(expense); setEditingExpense(null); }}
             />
           </div>
