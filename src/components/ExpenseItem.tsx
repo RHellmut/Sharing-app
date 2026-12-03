@@ -1,9 +1,10 @@
-import React, { useState, lazy, Suspense } from 'react';
+import React, { useState, useEffect, lazy, Suspense } from 'react';
 import { ChevronDown, ChevronUp, Trash2, ImageIcon, FileText, Pencil, X } from 'lucide-react';
 import { Expense, Settings } from '../types';
 import { CATEGORIES } from '../constants';
 import { formatCurrency } from '../calculations';
 import { CategoryIcon } from './CategoryIcon';
+import { loadReceipt } from '../storage';
 
 // pdf.js ist groß — nur laden, wenn wirklich ein PDF-Beleg geöffnet wird
 const PdfViewer = lazy(() => import('./PdfViewer').then(m => ({ default: m.PdfViewer })));
@@ -18,9 +19,27 @@ interface Props {
 export function ExpenseItem({ expense, settings, onDelete, onEdit }: Props) {
   const [expanded, setExpanded] = useState(false);
   const [showReceipt, setShowReceipt] = useState(false);
+  // Belege kommen nicht mehr mit der Liste, sondern erst beim Antippen
+  const [loadedReceipt, setLoadedReceipt] = useState<string | null>(null);
+  const [receiptLoading, setReceiptLoading] = useState(false);
+  const [receiptError, setReceiptError] = useState<string | null>(null);
+  // Nach dem Schließen verwerfen: so holt das nächste Öffnen eine ggf. geänderte Version
+  useEffect(() => { if (!showReceipt) setLoadedReceipt(null); }, [showReceipt, expense]);
+  const receipt = expense.receiptImage ?? loadedReceipt;
+  const hasReceipt = Boolean(expense.receiptImage || expense.hasReceipt);
+
+  async function openReceipt() {
+    setReceiptError(null);
+    if (receipt) { setShowReceipt(true); return; }
+    setReceiptLoading(true);
+    const { data, error } = await loadReceipt(expense.id);
+    setReceiptLoading(false);
+    if (data) { setLoadedReceipt(data); setShowReceipt(true); }
+    else setReceiptError(error ? `Beleg konnte nicht geladen werden: ${error}` : 'Kein Beleg gefunden.');
+  }
 
   const cat = CATEGORIES.find(c => c.id === expense.categoryId)!;
-  const receiptIsPdf = expense.receiptImage?.startsWith('data:application/pdf');
+  const receiptIsPdf = receipt?.startsWith('data:application/pdf');
   const paidByName = expense.paidBy === 'person1' ? settings.person1Name : settings.person2Name;
   const p1Share = expense.amount * expense.splitRatio;
   const p2Share = expense.amount * (1 - expense.splitRatio);
@@ -112,21 +131,27 @@ export function ExpenseItem({ expense, settings, onDelete, onEdit }: Props) {
               <p className="text-sm text-gray-500 italic">„{expense.notes}"</p>
             )}
 
-            {expense.receiptImage && (
-              <button
-                type="button"
-                onClick={() => setShowReceipt(true)}
-                className="flex items-center gap-1.5 text-slate-700 text-sm font-medium"
-              >
-                {receiptIsPdf ? <FileText size={15} /> : <ImageIcon size={15} />}
-                Beleg anzeigen
-              </button>
+            {hasReceipt && (
+              <div>
+                <button
+                  type="button"
+                  onClick={openReceipt}
+                  disabled={receiptLoading}
+                  className="flex items-center gap-1.5 text-slate-700 text-sm font-medium disabled:opacity-60"
+                >
+                  {receiptLoading
+                    ? <div className="w-[15px] h-[15px] border-2 border-slate-500 border-t-transparent rounded-full animate-spin" />
+                    : receiptIsPdf ? <FileText size={15} /> : <ImageIcon size={15} />}
+                  {receiptLoading ? 'Beleg wird geladen…' : 'Beleg anzeigen'}
+                </button>
+                {receiptError && <p className="text-xs text-red-500 mt-1">{receiptError}</p>}
+              </div>
             )}
           </div>
         )}
       </div>
 
-      {showReceipt && expense.receiptImage && (
+      {showReceipt && receipt && (
         receiptIsPdf ? (
           <div
             className="fixed inset-0 z-50 bg-black flex flex-col"
@@ -152,7 +177,7 @@ export function ExpenseItem({ expense, settings, onDelete, onEdit }: Props) {
                   <div className="w-8 h-8 border-2 border-white/70 border-t-transparent rounded-full animate-spin" />
                 </div>
               }>
-                <PdfViewer url={expense.receiptImage} />
+                <PdfViewer url={receipt} />
               </Suspense>
             </div>
           </div>
@@ -171,7 +196,7 @@ export function ExpenseItem({ expense, settings, onDelete, onEdit }: Props) {
               <X size={20} />
             </button>
             <img
-              src={expense.receiptImage}
+              src={receipt}
               alt="Beleg"
               className="max-w-full max-h-full rounded-xl shadow-2xl"
             />

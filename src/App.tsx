@@ -37,6 +37,7 @@ export default function App() {
     settings,
     loading,
     error,
+    retry,
     opError,
     clearOpError,
     addExpense,
@@ -92,7 +93,13 @@ export default function App() {
         <div className="bg-white rounded-2xl p-6 shadow text-center max-w-sm">
           <p className="text-3xl mb-3">⚠️</p>
           <p className="font-semibold text-gray-800 mb-2">Verbindungsfehler</p>
-          <p className="text-sm text-gray-500">{error}</p>
+          <p className="text-sm text-gray-500 mb-5">{error}</p>
+          <button
+            onClick={retry}
+            className="w-full bg-slate-700 text-white font-semibold py-2.5 rounded-xl hover:bg-slate-800 transition-colors"
+          >
+            Erneut versuchen
+          </button>
         </div>
       </div>
     );

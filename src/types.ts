@@ -22,7 +22,10 @@ export interface Expense {
   /** person1's share as a decimal (0.0 – 1.0) */
   splitRatio: number;
   date: string; // YYYY-MM-DD
-  receiptImage?: string; // base64 data URL
+  /** base64 data URL — nur befüllt, wenn der Beleg gerade gebraucht wird (siehe loadReceipt) */
+  receiptImage?: string;
+  /** true, wenn in der DB ein Beleg existiert — auch wenn receiptImage nicht geladen ist */
+  hasReceipt?: boolean;
   notes?: string;
   createdAt: string; // ISO datetime
 }

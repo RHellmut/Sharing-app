@@ -53,6 +53,11 @@ export function AddExpenseForm({ settings, onAdd, onDone, initialExpense, onUpda
   const [date, setDate] = useState(initialExpense?.date ?? new Date().toISOString().split('T')[0]);
   const [notes, setNotes] = useState(initialExpense?.notes ?? '');
   const [receiptImage, setReceiptImage] = useState<string | undefined>(initialExpense?.receiptImage);
+  // Beim Bearbeiten ist der Beleg meist nicht geladen (die Liste lädt ihn nicht mit).
+  // hasReceipt merkt sich, dass einer existiert, damit Speichern ihn nicht löscht.
+  const [hasReceipt, setHasReceipt] = useState(
+    Boolean(initialExpense?.receiptImage || initialExpense?.hasReceipt),
+  );
   const [imgLoading, setImgLoading] = useState(false);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const fileRef = useRef<HTMLInputElement>(null);
@@ -74,6 +79,7 @@ export function AddExpenseForm({ settings, onAdd, onDone, initialExpense, onUpda
       } else {
         setReceiptImage(await compressImage(file));
       }
+      setHasReceipt(true);
     }
     catch { alert('Beleg konnte nicht geladen werden.'); }
     finally { setImgLoading(false); }
@@ -103,6 +109,7 @@ export function AddExpenseForm({ settings, onAdd, onDone, initialExpense, onUpda
       date,
       notes:       notes.trim() || undefined,
       receiptImage,
+      hasReceipt,
       createdAt:   isEdit ? initialExpense!.createdAt : new Date().toISOString(),
     };
     if (isEdit && onUpdate) { onUpdate(expense); } else { onAdd(expense); }
@@ -273,9 +280,14 @@ export function AddExpenseForm({ settings, onAdd, onDone, initialExpense, onUpda
       {/* Receipt */}
       <div>
         <label className="text-sm font-medium text-gray-600 block mb-1.5">Beleg (optional)</label>
-        {receiptImage ? (
+        {hasReceipt ? (
           <div className="relative">
-            {receiptIsPdf ? (
+            {!receiptImage ? (
+              <div className="w-full flex items-center gap-3 border border-gray-200 rounded-xl p-4">
+                <FileText size={28} className="text-slate-500 flex-shrink-0" />
+                <span className="text-sm font-medium text-gray-700">Beleg vorhanden</span>
+              </div>
+            ) : receiptIsPdf ? (
               <div className="w-full flex items-center gap-3 border border-gray-200 rounded-xl p-4">
                 <FileText size={28} className="text-red-500 flex-shrink-0" />
                 <span className="text-sm font-medium text-gray-700">PDF-Beleg angehängt</span>
@@ -285,7 +297,8 @@ export function AddExpenseForm({ settings, onAdd, onDone, initialExpense, onUpda
             )}
             <button
               type="button"
-              onClick={() => setReceiptImage(undefined)}
+              onClick={() => { setReceiptImage(undefined); setHasReceipt(false); }}
+              aria-label="Beleg entfernen"
               className="absolute top-2 right-2 bg-red-500 text-white rounded-full p-1 shadow"
             >
               <X size={14} />

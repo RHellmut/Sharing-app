@@ -39,9 +39,53 @@ function dbToExpense(row: Record<string, unknown>): Expense {
     splitRatio:   Number(row.split_ratio),
     date:         (row.date as string).slice(0, 10),
     receiptImage: (row.receipt_image as string | null) ?? undefined,
+    hasReceipt:   Boolean(row.has_receipt ?? row.receipt_image),
     notes:        (row.notes as string | null) ?? undefined,
     createdAt:    row.created_at as string,
   };
+}
+
+/**
+ * Spalten für die Ausgabenliste — bewusst OHNE receipt_image. Belege liegen als
+ * base64 (Fotos, seit PDF-Support auch ganze PDFs) in dieser Spalte; sie bei
+ * jedem Laden, Realtime-Event und 30-s-Poll für alle Ausgaben mitzuschicken,
+ * hat das Statement-Timeout der anon-Rolle gerissen und die App blockiert.
+ */
+const EXPENSE_LIST_COLUMNS =
+  'id, description, amount, category_id, paid_by, split_ratio, date, notes, created_at';
+
+const receiptCache = new Map<string, string>();
+
+/**
+ * Lädt den Beleg einer einzelnen Ausgabe erst, wenn er angezeigt wird.
+ * Reine Lese-Operation; Ergebnisse werden pro Sitzung zwischengespeichert.
+ */
+export async function loadReceipt(expenseId: string): Promise<{ data: string | null; error?: string }> {
+  const cached = receiptCache.get(expenseId);
+  if (cached) return { data: cached };
+  try {
+    const { data, error: err } = await supabase
+      .from('expenses').select('receipt_image').eq('id', expenseId).single();
+    if (err) return { data: null, error: err.message };
+    const img = (data?.receipt_image as string | null) ?? null;
+    if (img) receiptCache.set(expenseId, img);
+    return { data: img };
+  } catch (err: unknown) {
+    return { data: null, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+/** Kurze Wiederholung für den Erstladevorgang (iOS bricht Requests beim App-Wechsel ab) */
+async function withRetry<T>(fn: () => Promise<T>, attempts = 3): Promise<T> {
+  let lastErr: unknown;
+  for (let i = 0; i < attempts; i++) {
+    try { return await fn(); }
+    catch (err) {
+      lastErr = err;
+      if (i < attempts - 1) await new Promise(r => setTimeout(r, 1000 * (i + 1) * 2));
+    }
+  }
+  throw lastErr;
 }
 
 function dbToKassensturz(row: Record<string, unknown>): Kassensturz {
@@ -77,6 +121,8 @@ export interface StoreResult {
   error:                string | null;
   opError:              string | null;
   clearOpError:         () => void;
+  /** Laden nach einem blockierenden Fehler erneut anstoßen */
+  retry:                () => void;
   addExpense:           (e: Expense) => void;
   updateExpense:        (e: Expense) => void;
   deleteExpense:        (id: string) => void;
@@ -113,6 +159,7 @@ export function useStore(): StoreResult {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [opError, setOpError] = useState<string | null>(null);
+  const [reloadTick, setReloadTick] = useState(0);
 
   const activeExpenses = useMemo(() => {
     const last = kassensturzList[0];
@@ -143,15 +190,40 @@ export function useStore(): StoreResult {
 
   useEffect(() => {
     let mounted = true;
+    // Erst wenn noch NIE Daten kamen, ist ein Fehler blockierend. Danach behält
+    // die App den letzten Stand — ein abgebrochener Hintergrund-Poll (iOS beim
+    // App-Wechsel: "Load failed") darf nicht die ganze Oberfläche ersetzen.
+    let expensesLoaded = false;
+
+    const queryExpenses = async () => {
+      const [list, withReceipt] = await Promise.all([
+        supabase.from('expenses').select(EXPENSE_LIST_COLUMNS).order('created_at', { ascending: false }),
+        // Nur die IDs: der NULL-Check liest den Beleg selbst nicht
+        supabase.from('expenses').select('id').not('receipt_image', 'is', null),
+      ]);
+      if (list.error) throw new Error(list.error.message);
+      if (withReceipt.error) throw new Error(withReceipt.error.message);
+      const receiptIds = new Set((withReceipt.data ?? []).map(r => r.id as string));
+      return (list.data ?? []).map(r =>
+        dbToExpense({ ...r, has_receipt: receiptIds.has(r.id as string) }));
+    };
 
     const fetchExpenses = async () => {
-      const { data, error: err } = await supabase
-        .from('expenses')
-        .select('*')
-        .order('created_at', { ascending: false });
-      if (!mounted) return;
-      if (err) { setError(err.message); return; }
-      setExpenses((data ?? []).map(dbToExpense));
+      try {
+        const rows = expensesLoaded ? await queryExpenses() : await withRetry(queryExpenses);
+        if (!mounted) return;
+        expensesLoaded = true;
+        setError(null);
+        setExpenses(rows);
+      } catch (err: unknown) {
+        if (!mounted) return;
+        const msg = err instanceof Error ? err.message : String(err);
+        if (expensesLoaded) {
+          console.warn('[fetchExpenses] Hintergrund-Aktualisierung fehlgeschlagen:', msg);
+        } else {
+          setError(msg);
+        }
+      }
     };
 
     const fetchSettings = async () => {
@@ -254,6 +326,7 @@ export function useStore(): StoreResult {
       })));
     };
 
+    setLoading(true);
     void Promise.all([
       fetchExpenses(), fetchSettings(), fetchKassensturz(), fetchShoppingItems(),
       fetchFixkosten(), fetchVertraege(), fetchVisitedCountries(), fetchCalendarEvents(),
@@ -262,7 +335,10 @@ export function useStore(): StoreResult {
 
     const channel = supabase
       .channel('db-changes')
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'expenses' }, fetchExpenses)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'expenses' }, () => {
+        receiptCache.clear(); // Beleg kann auf dem anderen Gerät geändert worden sein
+        void fetchExpenses();
+      })
       .on('postgres_changes', { event: '*', schema: 'public', table: 'settings' }, fetchSettings)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'kassensturz' }, fetchKassensturz)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'shopping_items' }, fetchShoppingItems)
@@ -273,18 +349,26 @@ export function useStore(): StoreResult {
       .on('postgres_changes', { event: '*', schema: 'public', table: 'documents' }, fetchDocuments)
       .subscribe();
 
-    const poll = setInterval(() => {
+    const refresh = () => {
       void fetchExpenses();
       void fetchKassensturz();
       void fetchShoppingItems();
-    }, 30_000);
+    };
+    // Im Hintergrund nicht pollen: iOS friert die PWA ein und bricht laufende
+    // Requests ab. Stattdessen beim Zurückkehren sofort aktualisieren.
+    const poll = setInterval(() => { if (!document.hidden) refresh(); }, 30_000);
+    const onVisible = () => { if (!document.hidden) refresh(); };
+    document.addEventListener('visibilitychange', onVisible);
+    window.addEventListener('online', refresh);
 
     return () => {
       mounted = false;
       clearInterval(poll);
+      document.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener('online', refresh);
       void supabase.removeChannel(channel);
     };
-  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [reloadTick]); // eslint-disable-line react-hooks/exhaustive-deps
 
   return {
     expenses,
@@ -303,6 +387,7 @@ export function useStore(): StoreResult {
     error,
     opError,
     clearOpError: () => setOpError(null),
+    retry: () => { setError(null); setReloadTick(t => t + 1); },
 
     addExpense(expense: Expense) {
       console.log('[addExpense] START:', expense.description, expense.amount);
@@ -335,6 +420,8 @@ export function useStore(): StoreResult {
 
     updateExpense(expense: Expense) {
       const snapshot = expenses;
+      // Beleg ersetzt oder entfernt → zwischengespeicherte Version verwerfen
+      if (expense.receiptImage !== undefined || !expense.hasReceipt) receiptCache.delete(expense.id);
       setExpenses(prev => prev.map(e => e.id === expense.id ? expense : e));
       void (async () => {
         try {
@@ -345,8 +432,13 @@ export function useStore(): StoreResult {
             paid_by:       expense.paidBy,
             split_ratio:   expense.splitRatio,
             date:          expense.date,
-            receipt_image: expense.receiptImage ?? null,
             notes:         expense.notes ?? null,
+            // Belege werden in der Liste nicht mitgeladen. Ohne geladenes Bild
+            // heißt "hasReceipt: true" also "unverändert lassen" — sonst würde
+            // jedes Bearbeiten den Beleg löschen.
+            ...(expense.receiptImage !== undefined
+              ? { receipt_image: expense.receiptImage }
+              : expense.hasReceipt ? {} : { receipt_image: null }),
           }).eq('id', expense.id);
           if (err) {
             setExpenses(snapshot);
