@@ -14,7 +14,8 @@ create table if not exists public.expenses (
   paid_by       text          not null,
   split_ratio   numeric(5,4)  not null,
   date          date          not null,
-  receipt_image text,
+  receipt_image text,          -- Altbestand: base64-Beleg; wird in den Storage migriert
+  receipt_path  text,          -- Pfad im Storage-Bucket "receipts"
   notes         text,
   created_at    timestamptz   not null default now()
 );
@@ -305,3 +306,38 @@ do $$ begin
       for update to anon using (true) with check (true);
   end if;
 end $$;
+
+-- ============================================================
+-- Migration: Belege in den Supabase-Storage
+-- (für bereits bestehende Datenbanken einmalig ausführen —
+--  VOR dem Deploy der App-Version, die receipt_path liest)
+-- ============================================================
+
+alter table public.expenses add column if not exists receipt_path text;
+
+-- Privater Bucket, wie bei den Dokumenten
+insert into storage.buckets (id, name, public)
+values ('receipts', 'receipts', false)
+on conflict (id) do nothing;
+
+do $$ begin
+  if not exists (select 1 from pg_policies where schemaname='storage' and tablename='objects'
+                 and policyname='anon_select_receipt_objects') then
+    create policy "anon_select_receipt_objects" on storage.objects
+      for select to anon using (bucket_id = 'receipts');
+  end if;
+  if not exists (select 1 from pg_policies where schemaname='storage' and tablename='objects'
+                 and policyname='anon_insert_receipt_objects') then
+    create policy "anon_insert_receipt_objects" on storage.objects
+      for insert to anon with check (bucket_id = 'receipts');
+  end if;
+  if not exists (select 1 from pg_policies where schemaname='storage' and tablename='objects'
+                 and policyname='anon_delete_receipt_objects') then
+    create policy "anon_delete_receipt_objects" on storage.objects
+      for delete to anon using (bucket_id = 'receipts');
+  end if;
+end $$;
+
+-- Die App verschiebt vorhandene Belege danach selbst im Hintergrund.
+-- Fortschritt prüfen (0 = fertig):
+--   select count(*) from public.expenses where receipt_image is not null;

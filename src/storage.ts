@@ -39,39 +39,168 @@ function dbToExpense(row: Record<string, unknown>): Expense {
     splitRatio:   Number(row.split_ratio),
     date:         (row.date as string).slice(0, 10),
     receiptImage: (row.receipt_image as string | null) ?? undefined,
-    hasReceipt:   Boolean(row.has_receipt ?? row.receipt_image),
+    receiptPath:  (row.receipt_path as string | null) ?? undefined,
+    hasReceipt:   Boolean(row.has_receipt ?? row.receipt_path ?? row.receipt_image),
     notes:        (row.notes as string | null) ?? undefined,
     createdAt:    row.created_at as string,
   };
 }
 
 /**
- * Spalten für die Ausgabenliste — bewusst OHNE receipt_image. Belege liegen als
- * base64 (Fotos, seit PDF-Support auch ganze PDFs) in dieser Spalte; sie bei
- * jedem Laden, Realtime-Event und 30-s-Poll für alle Ausgaben mitzuschicken,
- * hat das Statement-Timeout der anon-Rolle gerissen und die App blockiert.
+ * Spalten für die Ausgabenliste — bewusst OHNE receipt_image. Dort lagen Belege
+ * früher als base64 (Fotos, später ganze PDFs); sie bei jedem Laden mitzuschicken,
+ * hat das Statement-Timeout der anon-Rolle gerissen. Neue Belege liegen im
+ * Storage-Bucket, die Tabelle hält nur noch den Pfad.
  */
 const EXPENSE_LIST_COLUMNS =
-  'id, description, amount, category_id, paid_by, split_ratio, date, notes, created_at';
+  'id, description, amount, category_id, paid_by, split_ratio, date, notes, created_at, receipt_path';
 
-const receiptCache = new Map<string, string>();
+const RECEIPT_BUCKET = 'receipts';
+
+function dataUrlToBlob(dataUrl: string): Blob {
+  const comma = dataUrl.indexOf(',');
+  const mime = dataUrl.slice(5, comma).split(';')[0] || 'application/octet-stream';
+  const binary = atob(dataUrl.slice(comma + 1));
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return new Blob([bytes], { type: mime });
+}
+
+function receiptExtension(mime: string): string {
+  if (mime === 'application/pdf') return 'pdf';
+  if (mime === 'image/jpeg') return 'jpg';
+  const sub = mime.split('/')[1] ?? '';
+  return /^[a-z0-9]{1,8}$/.test(sub) ? sub : 'bin';
+}
+
+/** Lädt einen Beleg in den Storage. Pfad: <expenseId>/<uuid>.<ext> — rein ASCII. */
+async function uploadReceipt(expenseId: string, blob: Blob): Promise<string> {
+  const path = `${expenseId}/${crypto.randomUUID()}.${receiptExtension(blob.type)}`;
+  const { error: err } = await supabase.storage
+    .from(RECEIPT_BUCKET).upload(path, blob, { contentType: blob.type });
+  if (err) throw new Error(err.message);
+  return path;
+}
 
 /**
- * Lädt den Beleg einer einzelnen Ausgabe erst, wenn er angezeigt wird.
- * Reine Lese-Operation; Ergebnisse werden pro Sitzung zwischengespeichert.
+ * Entfernt Beleg-Dateien. Best-effort: Die Tabelle ist die Quelle der Wahrheit —
+ * eine verwaiste Datei kostet nur Speicher, darum ist ein fehlgeschlagenes
+ * Aufräumen kein Fehlerfall für den Nutzer.
  */
-export async function loadReceipt(expenseId: string): Promise<{ data: string | null; error?: string }> {
+async function removeReceiptFiles(paths: (string | null | undefined)[]): Promise<void> {
+  const list = paths.filter((p): p is string => Boolean(p));
+  if (!list.length) return;
+  try {
+    const { error: err } = await supabase.storage.from(RECEIPT_BUCKET).remove(list);
+    if (err) console.warn('[receipts] Aufräumen fehlgeschlagen:', err.message, list);
+  } catch (err: unknown) {
+    console.warn('[receipts] Aufräumen fehlgeschlagen:', err, list);
+  }
+}
+
+export interface LoadedReceipt {
+  url: string;
+  isPdf: boolean;
+}
+
+const receiptCache = new Map<string, LoadedReceipt>();
+
+/**
+ * Lädt den Beleg einer einzelnen Ausgabe erst, wenn er angezeigt wird: aus dem
+ * Storage, oder — solange noch nicht migriert — aus der alten Tabellenspalte.
+ */
+export async function loadReceipt(expenseId: string): Promise<{ data: LoadedReceipt | null; error?: string }> {
   const cached = receiptCache.get(expenseId);
   if (cached) return { data: cached };
   try {
-    const { data, error: err } = await supabase
-      .from('expenses').select('receipt_image').eq('id', expenseId).single();
+    // Pfad zuerst: so wird die große Altspalte gar nicht erst gelesen
+    const { data: row, error: err } = await supabase
+      .from('expenses').select('receipt_path').eq('id', expenseId).single();
     if (err) return { data: null, error: err.message };
-    const img = (data?.receipt_image as string | null) ?? null;
-    if (img) receiptCache.set(expenseId, img);
-    return { data: img };
+
+    let loaded: LoadedReceipt | null = null;
+    const path = (row?.receipt_path as string | null) ?? null;
+    if (path) {
+      const { data: blob, error: dlErr } = await supabase.storage.from(RECEIPT_BUCKET).download(path);
+      if (dlErr || !blob) return { data: null, error: dlErr?.message ?? 'Datei nicht gefunden' };
+      loaded = {
+        url: URL.createObjectURL(blob),
+        isPdf: blob.type === 'application/pdf' || path.endsWith('.pdf'),
+      };
+    } else {
+      const { data: legacy, error: legErr } = await supabase
+        .from('expenses').select('receipt_image').eq('id', expenseId).single();
+      if (legErr) return { data: null, error: legErr.message };
+      const img = (legacy?.receipt_image as string | null) ?? null;
+      if (img) loaded = { url: img, isPdf: img.startsWith('data:application/pdf') };
+    }
+    if (loaded) receiptCache.set(expenseId, loaded);
+    return { data: loaded };
   } catch (err: unknown) {
     return { data: null, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+/**
+ * Verschiebt einen Alt-Beleg aus receipt_image in den Storage. Reihenfolge so
+ * gewählt, dass nie Daten verloren gehen:
+ *   1. hochladen  2. zurücklesen und Größe vergleichen
+ *   3. erst dann Pfad setzen + Spalte leeren — bedingt auf "noch nicht
+ *      migriert und Beleg noch da", damit sich zwei Geräte nicht überschreiben
+ *      und ein inzwischen entfernter Beleg nicht wieder auftaucht.
+ * Liefert false bei einem Fehler; dann bleibt der Alt-Beleg unverändert.
+ */
+async function migrateOneReceipt(expenseId: string): Promise<boolean> {
+  let path: string | null = null;
+  try {
+    const { data: row, error: err } = await supabase
+      .from('expenses').select('receipt_image, receipt_path').eq('id', expenseId).single();
+    if (err) throw new Error(err.message);
+    const dataUrl = (row?.receipt_image as string | null) ?? null;
+    if (!dataUrl || row?.receipt_path) return true; // schon erledigt (anderes Gerät)
+
+    const original = dataUrlToBlob(dataUrl);
+    path = await uploadReceipt(expenseId, original);
+
+    const { data: check, error: dlErr } = await supabase.storage.from(RECEIPT_BUCKET).download(path);
+    if (dlErr || !check) throw new Error(`Gegenprobe fehlgeschlagen: ${dlErr?.message ?? 'keine Datei'}`);
+    if (check.size !== original.size) {
+      throw new Error(`Gegenprobe fehlgeschlagen: ${check.size} statt ${original.size} Bytes`);
+    }
+
+    const { data: updated, error: upErr } = await supabase.from('expenses')
+      .update({ receipt_path: path, receipt_image: null })
+      .eq('id', expenseId)
+      .is('receipt_path', null)
+      .not('receipt_image', 'is', null)
+      .select('id');
+    if (upErr) throw new Error(upErr.message);
+    if (!updated || updated.length === 0) await removeReceiptFiles([path]); // anderes Gerät war schneller
+    return true;
+  } catch (err: unknown) {
+    console.warn('[receipts] Migration fehlgeschlagen für', expenseId, err);
+    if (path) await removeReceiptFiles([path]);
+    return false;
+  }
+}
+
+let migrationRunning = false;
+
+/** Migriert alle Alt-Belege nacheinander. Bricht beim ersten Fehler ab; nächster App-Start versucht es erneut. */
+async function migrateLegacyReceipts(): Promise<void> {
+  if (migrationRunning) return;
+  migrationRunning = true;
+  try {
+    const { data: rows, error: err } = await supabase.from('expenses')
+      .select('id').not('receipt_image', 'is', null).is('receipt_path', null);
+    if (err || !rows?.length) return;
+    console.info(`[receipts] Migriere ${rows.length} Beleg(e) in den Storage…`);
+    for (const r of rows) {
+      if (!(await migrateOneReceipt(r.id as string))) return;
+    }
+    console.info('[receipts] Migration abgeschlossen');
+  } finally {
+    migrationRunning = false;
   }
 }
 
@@ -198,14 +327,14 @@ export function useStore(): StoreResult {
     const queryExpenses = async () => {
       const [list, withReceipt] = await Promise.all([
         supabase.from('expenses').select(EXPENSE_LIST_COLUMNS).order('created_at', { ascending: false }),
-        // Nur die IDs: der NULL-Check liest den Beleg selbst nicht
+        // Alt-Belege (noch nicht migriert): nur die IDs, der NULL-Check liest den Beleg nicht
         supabase.from('expenses').select('id').not('receipt_image', 'is', null),
       ]);
       if (list.error) throw new Error(list.error.message);
       if (withReceipt.error) throw new Error(withReceipt.error.message);
       const receiptIds = new Set((withReceipt.data ?? []).map(r => r.id as string));
       return (list.data ?? []).map(r =>
-        dbToExpense({ ...r, has_receipt: receiptIds.has(r.id as string) }));
+        dbToExpense({ ...r, has_receipt: Boolean(r.receipt_path) || receiptIds.has(r.id as string) }));
     };
 
     const fetchExpenses = async () => {
@@ -332,6 +461,7 @@ export function useStore(): StoreResult {
       fetchFixkosten(), fetchVertraege(), fetchVisitedCountries(), fetchCalendarEvents(),
       fetchDocuments(),
     ]).finally(() => { if (mounted) setLoading(false); });
+    const migrationTimer = setTimeout(() => { void migrateLegacyReceipts(); }, 3000);
 
     const channel = supabase
       .channel('db-changes')
@@ -363,6 +493,7 @@ export function useStore(): StoreResult {
 
     return () => {
       mounted = false;
+      clearTimeout(migrationTimer);
       clearInterval(poll);
       document.removeEventListener('visibilitychange', onVisible);
       window.removeEventListener('online', refresh);
@@ -393,7 +524,18 @@ export function useStore(): StoreResult {
       console.log('[addExpense] START:', expense.description, expense.amount);
       setExpenses(prev => [expense, ...prev]);
       void (async () => {
+        let receiptPath: string | null = null;
         try {
+          if (expense.receiptImage) {
+            try {
+              receiptPath = await uploadReceipt(expense.id, dataUrlToBlob(expense.receiptImage));
+            } catch (err: unknown) {
+              const msg = err instanceof Error ? err.message : String(err);
+              setExpenses(prev => prev.filter(e => e.id !== expense.id));
+              setOpError(`Beleg konnte nicht hochgeladen werden: ${msg}`);
+              return;
+            }
+          }
           const { error: err } = await supabase.from('expenses').insert({
             id:            expense.id,
             description:   expense.description,
@@ -402,29 +544,60 @@ export function useStore(): StoreResult {
             paid_by:       expense.paidBy,
             split_ratio:   expense.splitRatio,
             date:          expense.date,
-            receipt_image: expense.receiptImage ?? null,
+            receipt_path:  receiptPath,
             notes:         expense.notes ?? null,
             created_at:    expense.createdAt,
           });
           if (err) {
             setExpenses(prev => prev.filter(e => e.id !== expense.id));
             setOpError(`Eintrag konnte nicht gespeichert werden: ${err.message}`);
+            await removeReceiptFiles([receiptPath]);
           }
         } catch (err: unknown) {
           const msg = err instanceof Error ? err.message : String(err);
           setExpenses(prev => prev.filter(e => e.id !== expense.id));
           setOpError(`Netzwerkfehler beim Speichern – Internetverbindung prüfen. (${msg})`);
+          await removeReceiptFiles([receiptPath]);
         }
       })();
     },
 
     updateExpense(expense: Expense) {
       const snapshot = expenses;
-      // Beleg ersetzt oder entfernt → zwischengespeicherte Version verwerfen
-      if (expense.receiptImage !== undefined || !expense.hasReceipt) receiptCache.delete(expense.id);
-      setExpenses(prev => prev.map(e => e.id === expense.id ? expense : e));
+      // Beleg-Zustand aus dem Formular: neu gewählt / entfernt / unverändert.
+      // Unverändert heißt: nicht geladen, aber vorhanden — dann nichts anfassen,
+      // sonst würde jedes Bearbeiten den Beleg löschen.
+      const receiptReplaced = expense.receiptImage !== undefined;
+      const receiptRemoved  = !receiptReplaced && !expense.hasReceipt;
+      const receiptTouched  = receiptReplaced || receiptRemoved;
+      if (receiptTouched) receiptCache.delete(expense.id);
+      const current = expenses.find(e => e.id === expense.id);
+      setExpenses(prev => prev.map(e => e.id === expense.id
+        ? { ...expense, receiptPath: receiptTouched ? undefined : current?.receiptPath }
+        : e));
+
       void (async () => {
+        let newPath: string | null = null;
+        const rollback = (message: string) => { setExpenses(snapshot); setOpError(message); };
         try {
+          // Alten Pfad frisch aus der DB lesen (der State kann veraltet sein),
+          // damit die alte Datei nach dem Speichern sicher aufgeräumt wird
+          let oldPath: string | null = null;
+          if (receiptTouched) {
+            const { data: row, error: readErr } = await supabase
+              .from('expenses').select('receipt_path').eq('id', expense.id).single();
+            if (readErr) { rollback(`Eintrag konnte nicht aktualisiert werden: ${readErr.message}`); return; }
+            oldPath = (row?.receipt_path as string | null) ?? null;
+          }
+          if (receiptReplaced) {
+            try {
+              newPath = await uploadReceipt(expense.id, dataUrlToBlob(expense.receiptImage!));
+            } catch (err: unknown) {
+              rollback(`Beleg konnte nicht hochgeladen werden: ${err instanceof Error ? err.message : String(err)}`);
+              return;
+            }
+          }
+
           const { error: err } = await supabase.from('expenses').update({
             description:   expense.description,
             amount:        expense.amount,
@@ -433,21 +606,23 @@ export function useStore(): StoreResult {
             split_ratio:   expense.splitRatio,
             date:          expense.date,
             notes:         expense.notes ?? null,
-            // Belege werden in der Liste nicht mitgeladen. Ohne geladenes Bild
-            // heißt "hasReceipt: true" also "unverändert lassen" — sonst würde
-            // jedes Bearbeiten den Beleg löschen.
-            ...(expense.receiptImage !== undefined
-              ? { receipt_image: expense.receiptImage }
-              : expense.hasReceipt ? {} : { receipt_image: null }),
+            // Ersetzen wie Entfernen leeren auch eine evtl. noch nicht migrierte Altspalte
+            ...(receiptTouched ? { receipt_path: newPath, receipt_image: null } : {}),
           }).eq('id', expense.id);
           if (err) {
-            setExpenses(snapshot);
-            setOpError(`Eintrag konnte nicht aktualisiert werden: ${err.message}`);
+            rollback(`Eintrag konnte nicht aktualisiert werden: ${err.message}`);
+            await removeReceiptFiles([newPath]);
+            return;
           }
+          if (newPath) {
+            const path = newPath;
+            setExpenses(prev => prev.map(e => e.id === expense.id ? { ...e, receiptPath: path } : e));
+          }
+          await removeReceiptFiles([oldPath]);
         } catch (err: unknown) {
           const msg = err instanceof Error ? err.message : String(err);
-          setExpenses(snapshot);
-          setOpError(`Netzwerkfehler beim Aktualisieren. (${msg})`);
+          rollback(`Netzwerkfehler beim Aktualisieren. (${msg})`);
+          await removeReceiptFiles([newPath]);
         }
       })();
     },
@@ -457,11 +632,16 @@ export function useStore(): StoreResult {
       setExpenses(prev => prev.filter(e => e.id !== id));
       void (async () => {
         try {
-          const { error: err } = await supabase.from('expenses').delete().eq('id', id);
+          // Gelöschte Zeile zurückgeben lassen: liefert den Beleg-Pfad zum Aufräumen
+          const { data: deleted, error: err } = await supabase
+            .from('expenses').delete().eq('id', id).select('receipt_path');
           if (err) {
             setExpenses(snapshot);
             setOpError(`Eintrag konnte nicht gelöscht werden: ${err.message}`);
+            return;
           }
+          receiptCache.delete(id);
+          await removeReceiptFiles((deleted ?? []).map(r => r.receipt_path as string | null));
         } catch (err: unknown) {
           const msg = err instanceof Error ? err.message : String(err);
           setExpenses(snapshot);
@@ -512,8 +692,10 @@ export function useStore(): StoreResult {
       setKassensturzList(prev => prev.filter(k => k.id !== ksId));
       try {
         if (expenseIds.length > 0) {
-          const { error: expErr } = await supabase.from('expenses').delete().in('id', expenseIds);
+          const { data: deleted, error: expErr } = await supabase
+            .from('expenses').delete().in('id', expenseIds).select('receipt_path');
           if (expErr) throw expErr;
+          await removeReceiptFiles((deleted ?? []).map(r => r.receipt_path as string | null));
         }
         const { error: ksErr } = await supabase.from('kassensturz').delete().eq('id', ksId);
         if (ksErr) throw ksErr;

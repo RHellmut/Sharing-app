@@ -22,8 +22,14 @@ export interface Expense {
   /** person1's share as a decimal (0.0 – 1.0) */
   splitRatio: number;
   date: string; // YYYY-MM-DD
-  /** base64 data URL — nur befüllt, wenn der Beleg gerade gebraucht wird (siehe loadReceipt) */
+  /**
+   * base64 data URL. Nur befüllt für einen frisch gewählten, noch nicht
+   * gespeicherten Beleg (Formular, optimistisches Update) — gespeicherte Belege
+   * liegen im Storage und werden über loadReceipt geholt.
+   */
   receiptImage?: string;
+  /** Pfad im Storage-Bucket "receipts" */
+  receiptPath?: string;
   /** true, wenn in der DB ein Beleg existiert — auch wenn receiptImage nicht geladen ist */
   hasReceipt?: boolean;
   notes?: string;

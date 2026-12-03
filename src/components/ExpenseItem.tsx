@@ -4,7 +4,7 @@ import { Expense, Settings } from '../types';
 import { CATEGORIES } from '../constants';
 import { formatCurrency } from '../calculations';
 import { CategoryIcon } from './CategoryIcon';
-import { loadReceipt } from '../storage';
+import { loadReceipt, LoadedReceipt } from '../storage';
 
 // pdf.js ist groß — nur laden, wenn wirklich ein PDF-Beleg geöffnet wird
 const PdfViewer = lazy(() => import('./PdfViewer').then(m => ({ default: m.PdfViewer })));
@@ -20,12 +20,15 @@ export function ExpenseItem({ expense, settings, onDelete, onEdit }: Props) {
   const [expanded, setExpanded] = useState(false);
   const [showReceipt, setShowReceipt] = useState(false);
   // Belege kommen nicht mehr mit der Liste, sondern erst beim Antippen
-  const [loadedReceipt, setLoadedReceipt] = useState<string | null>(null);
+  const [loadedReceipt, setLoadedReceipt] = useState<LoadedReceipt | null>(null);
   const [receiptLoading, setReceiptLoading] = useState(false);
   const [receiptError, setReceiptError] = useState<string | null>(null);
   // Nach dem Schließen verwerfen: so holt das nächste Öffnen eine ggf. geänderte Version
   useEffect(() => { if (!showReceipt) setLoadedReceipt(null); }, [showReceipt, expense]);
-  const receipt = expense.receiptImage ?? loadedReceipt;
+  // Frisch gewählter, noch nicht gespeicherter Beleg liegt als Data-URL vor
+  const receipt: LoadedReceipt | null = expense.receiptImage
+    ? { url: expense.receiptImage, isPdf: expense.receiptImage.startsWith('data:application/pdf') }
+    : loadedReceipt;
   const hasReceipt = Boolean(expense.receiptImage || expense.hasReceipt);
 
   async function openReceipt() {
@@ -39,7 +42,7 @@ export function ExpenseItem({ expense, settings, onDelete, onEdit }: Props) {
   }
 
   const cat = CATEGORIES.find(c => c.id === expense.categoryId)!;
-  const receiptIsPdf = receipt?.startsWith('data:application/pdf');
+  const receiptIsPdf = receipt?.isPdf;
   const paidByName = expense.paidBy === 'person1' ? settings.person1Name : settings.person2Name;
   const p1Share = expense.amount * expense.splitRatio;
   const p2Share = expense.amount * (1 - expense.splitRatio);
@@ -177,7 +180,7 @@ export function ExpenseItem({ expense, settings, onDelete, onEdit }: Props) {
                   <div className="w-8 h-8 border-2 border-white/70 border-t-transparent rounded-full animate-spin" />
                 </div>
               }>
-                <PdfViewer url={receipt} />
+                <PdfViewer url={receipt.url} />
               </Suspense>
             </div>
           </div>
@@ -196,7 +199,7 @@ export function ExpenseItem({ expense, settings, onDelete, onEdit }: Props) {
               <X size={20} />
             </button>
             <img
-              src={receipt}
+              src={receipt.url}
               alt="Beleg"
               className="max-w-full max-h-full rounded-xl shadow-2xl"
             />
