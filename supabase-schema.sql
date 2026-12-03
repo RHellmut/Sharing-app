@@ -14,7 +14,6 @@ create table if not exists public.expenses (
   paid_by       text          not null,
   split_ratio   numeric(5,4)  not null,
   date          date          not null,
-  receipt_image text,          -- Altbestand: base64-Beleg; wird in den Storage migriert
   receipt_path  text,          -- Pfad im Storage-Bucket "receipts"
   notes         text,
   created_at    timestamptz   not null default now()
@@ -341,3 +340,19 @@ end $$;
 -- Die App verschiebt vorhandene Belege danach selbst im Hintergrund.
 -- Fortschritt prüfen (0 = fertig):
 --   select count(*) from public.expenses where receipt_image is not null;
+
+-- ============================================================
+-- Migration: Altspalte receipt_image entfernen
+-- (erst NACH dem Deploy der App-Version ausführen, die die Spalte
+--  nicht mehr liest — und nur, wenn alle Belege migriert sind)
+-- ============================================================
+
+do $$ begin
+  if exists (select 1 from information_schema.columns
+             where table_schema='public' and table_name='expenses' and column_name='receipt_image') then
+    if exists (select 1 from public.expenses where receipt_image is not null) then
+      raise exception 'receipt_image enthält noch Belege – erst migrieren';
+    end if;
+    alter table public.expenses drop column receipt_image;
+  end if;
+end $$;

@@ -64,9 +64,19 @@ Immer `npm run build` vor dem Commit ausführen — TypeScript-Fehler dürfen ni
 
 | Tabelle | Zweck |
 |---|---|
-| `expenses` | Ausgaben (aktiv + archiviert) |
+| `expenses` | Ausgaben (aktiv + archiviert); Beleg nur als Pfad `receipt_path` |
 | `settings` | Personennamen (Singleton, id=1) |
 | `kassensturz` | Archivierungszeitpunkte |
 | `shopping_items` | Einkaufsliste |
+| `fixkosten` | Fixkosten-Beträge |
+| `vertraege` | Verträge |
+| `visited_countries` | Bereiste Länder (Weltkarte) |
+| `calendar_events` | Kalendertermine |
+| `documents` | Dokument-Metadaten; Dateien im Bucket `documents` |
+| `push_subscriptions` | Web-Push-Abos der Geräte |
+| `sent_push_notifications` | Bereits verschickte Push-Nachrichten |
 
-Alle Tabellen: RLS aktiv, anon-Policies für SELECT/INSERT/UPDATE/DELETE.
+Storage-Buckets (privat): `receipts` (Belege, Pfad `<expenseId>/<uuid>.<ext>`), `documents`.
+
+Alle Tabellen: RLS aktiv, anon-Policies (nicht jede Tabelle hat alle vier Operationen; maßgeblich ist `supabase-schema.sql`).
+Schemaänderungen immer als idempotenten Migrationsblock ans Ende von `supabase-schema.sql` anhängen.

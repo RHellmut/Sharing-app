@@ -1,9 +1,20 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { ChevronDown, ChevronUp, FileDown, Trash2 } from 'lucide-react';
 import { Expense, Settings, Kassensturz } from '../types';
 import { ExpenseList } from './ExpenseList';
 import { calculateBalance, totalExpenses, formatCurrency } from '../calculations';
-import { generateKassensturzPDF } from '../utils/generatePDF';
+
+// jsPDF ist groß und wird nur hier gebraucht: erst laden, wenn das Archiv
+// sichtbar ist. Vorab statt beim Tippen, damit der Download noch in der
+// Nutzer-Geste startet (sonst blockiert iOS ihn als Popup).
+let pdfModule: Promise<typeof import('../utils/generatePDF')> | null = null;
+function loadPdfModule() {
+  pdfModule ??= import('../utils/generatePDF').catch((err: unknown) => {
+    pdfModule = null; // nächster Versuch lädt neu
+    throw err;
+  });
+  return pdfModule;
+}
 
 interface Props {
   kassensturz:    Kassensturz;
@@ -19,8 +30,17 @@ export function KassensturzPeriod({ kassensturz, prevCreatedAt, expenses, settin
   const [expanded, setExpanded] = useState(false);
   const [confirming, setConfirming] = useState(false);
 
-  const handlePDF = () => {
-    generateKassensturzPDF(kassensturz, expenses, settings, prevCreatedAt);
+  const [pdfError, setPdfError] = useState<string | null>(null);
+  useEffect(() => { loadPdfModule().catch(() => { /* Fehler zeigt erst der Klick */ }); }, []);
+
+  const handlePDF = async () => {
+    setPdfError(null);
+    try {
+      const { generateKassensturzPDF } = await loadPdfModule();
+      generateKassensturzPDF(kassensturz, expenses, settings, prevCreatedAt);
+    } catch {
+      setPdfError('PDF-Export konnte nicht geladen werden – Internetverbindung prüfen.');
+    }
   };
 
   const handleDelete = async () => {
@@ -61,12 +81,13 @@ export function KassensturzPeriod({ kassensturz, prevCreatedAt, expenses, settin
                 {balanceLabel}
               </span>
             </div>
+            {pdfError && <p className="text-xs text-red-600 mt-1">{pdfError}</p>}
           </div>
 
           {/* Action buttons */}
           <div className="flex items-center gap-2 flex-shrink-0">
             <button
-              onClick={handlePDF}
+              onClick={() => { void handlePDF(); }}
               className="flex items-center gap-1.5 px-3 py-2 bg-amber-500 hover:bg-amber-600 text-white text-xs font-semibold rounded-lg transition-colors"
             >
               <FileDown size={13} />

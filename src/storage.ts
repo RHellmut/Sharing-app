@@ -38,19 +38,16 @@ function dbToExpense(row: Record<string, unknown>): Expense {
     paidBy:       row.paid_by as Expense['paidBy'],
     splitRatio:   Number(row.split_ratio),
     date:         (row.date as string).slice(0, 10),
-    receiptImage: (row.receipt_image as string | null) ?? undefined,
     receiptPath:  (row.receipt_path as string | null) ?? undefined,
-    hasReceipt:   Boolean(row.has_receipt ?? row.receipt_path ?? row.receipt_image),
+    hasReceipt:   Boolean(row.receipt_path),
     notes:        (row.notes as string | null) ?? undefined,
     createdAt:    row.created_at as string,
   };
 }
 
 /**
- * Spalten für die Ausgabenliste — bewusst OHNE receipt_image. Dort lagen Belege
- * früher als base64 (Fotos, später ganze PDFs); sie bei jedem Laden mitzuschicken,
- * hat das Statement-Timeout der anon-Rolle gerissen. Neue Belege liegen im
- * Storage-Bucket, die Tabelle hält nur noch den Pfad.
+ * Spalten für die Ausgabenliste. Belege selbst liegen im Storage-Bucket, die
+ * Tabelle hält nur den Pfad; geladen wird ein Beleg erst beim Anzeigen.
  */
 const EXPENSE_LIST_COLUMNS =
   'id, description, amount, category_id, paid_by, split_ratio, date, notes, created_at, receipt_path';
@@ -103,104 +100,46 @@ export interface LoadedReceipt {
   isPdf: boolean;
 }
 
+/**
+ * Geladene Belege, nach Storage-Pfad. Ein ersetzter Beleg bekommt immer einen
+ * neuen Pfad, darum kann ein Eintrag nie veralten und muss bei Änderungen vom
+ * anderen Gerät nicht verworfen werden. Die Object-URL wird erst freigegeben,
+ * wenn der Beleg selbst weg ist (ersetzt, entfernt, gelöscht).
+ */
 const receiptCache = new Map<string, LoadedReceipt>();
 
-/**
- * Lädt den Beleg einer einzelnen Ausgabe erst, wenn er angezeigt wird: aus dem
- * Storage, oder — solange noch nicht migriert — aus der alten Tabellenspalte.
- */
+function forgetReceipts(paths: (string | null | undefined)[]): void {
+  for (const p of paths) {
+    if (!p) continue;
+    const cached = receiptCache.get(p);
+    if (cached) URL.revokeObjectURL(cached.url);
+    receiptCache.delete(p);
+  }
+}
+
+/** Lädt den Beleg einer einzelnen Ausgabe erst, wenn er angezeigt wird. */
 export async function loadReceipt(expenseId: string): Promise<{ data: LoadedReceipt | null; error?: string }> {
-  const cached = receiptCache.get(expenseId);
-  if (cached) return { data: cached };
   try {
-    // Pfad zuerst: so wird die große Altspalte gar nicht erst gelesen
+    // Pfad frisch lesen: der State kann nach einer Änderung am anderen Gerät veraltet sein
     const { data: row, error: err } = await supabase
       .from('expenses').select('receipt_path').eq('id', expenseId).single();
     if (err) return { data: null, error: err.message };
-
-    let loaded: LoadedReceipt | null = null;
     const path = (row?.receipt_path as string | null) ?? null;
-    if (path) {
-      const { data: blob, error: dlErr } = await supabase.storage.from(RECEIPT_BUCKET).download(path);
-      if (dlErr || !blob) return { data: null, error: dlErr?.message ?? 'Datei nicht gefunden' };
-      loaded = {
-        url: URL.createObjectURL(blob),
-        isPdf: blob.type === 'application/pdf' || path.endsWith('.pdf'),
-      };
-    } else {
-      const { data: legacy, error: legErr } = await supabase
-        .from('expenses').select('receipt_image').eq('id', expenseId).single();
-      if (legErr) return { data: null, error: legErr.message };
-      const img = (legacy?.receipt_image as string | null) ?? null;
-      if (img) loaded = { url: img, isPdf: img.startsWith('data:application/pdf') };
-    }
-    if (loaded) receiptCache.set(expenseId, loaded);
+    if (!path) return { data: null };
+
+    const cached = receiptCache.get(path);
+    if (cached) return { data: cached };
+
+    const { data: blob, error: dlErr } = await supabase.storage.from(RECEIPT_BUCKET).download(path);
+    if (dlErr || !blob) return { data: null, error: dlErr?.message ?? 'Datei nicht gefunden' };
+    const loaded: LoadedReceipt = {
+      url: URL.createObjectURL(blob),
+      isPdf: blob.type === 'application/pdf' || path.endsWith('.pdf'),
+    };
+    receiptCache.set(path, loaded);
     return { data: loaded };
   } catch (err: unknown) {
     return { data: null, error: err instanceof Error ? err.message : String(err) };
-  }
-}
-
-/**
- * Verschiebt einen Alt-Beleg aus receipt_image in den Storage. Reihenfolge so
- * gewählt, dass nie Daten verloren gehen:
- *   1. hochladen  2. zurücklesen und Größe vergleichen
- *   3. erst dann Pfad setzen + Spalte leeren — bedingt auf "noch nicht
- *      migriert und Beleg noch da", damit sich zwei Geräte nicht überschreiben
- *      und ein inzwischen entfernter Beleg nicht wieder auftaucht.
- * Liefert false bei einem Fehler; dann bleibt der Alt-Beleg unverändert.
- */
-async function migrateOneReceipt(expenseId: string): Promise<boolean> {
-  let path: string | null = null;
-  try {
-    const { data: row, error: err } = await supabase
-      .from('expenses').select('receipt_image, receipt_path').eq('id', expenseId).single();
-    if (err) throw new Error(err.message);
-    const dataUrl = (row?.receipt_image as string | null) ?? null;
-    if (!dataUrl || row?.receipt_path) return true; // schon erledigt (anderes Gerät)
-
-    const original = dataUrlToBlob(dataUrl);
-    path = await uploadReceipt(expenseId, original);
-
-    const { data: check, error: dlErr } = await supabase.storage.from(RECEIPT_BUCKET).download(path);
-    if (dlErr || !check) throw new Error(`Gegenprobe fehlgeschlagen: ${dlErr?.message ?? 'keine Datei'}`);
-    if (check.size !== original.size) {
-      throw new Error(`Gegenprobe fehlgeschlagen: ${check.size} statt ${original.size} Bytes`);
-    }
-
-    const { data: updated, error: upErr } = await supabase.from('expenses')
-      .update({ receipt_path: path, receipt_image: null })
-      .eq('id', expenseId)
-      .is('receipt_path', null)
-      .not('receipt_image', 'is', null)
-      .select('id');
-    if (upErr) throw new Error(upErr.message);
-    if (!updated || updated.length === 0) await removeReceiptFiles([path]); // anderes Gerät war schneller
-    return true;
-  } catch (err: unknown) {
-    console.warn('[receipts] Migration fehlgeschlagen für', expenseId, err);
-    if (path) await removeReceiptFiles([path]);
-    return false;
-  }
-}
-
-let migrationRunning = false;
-
-/** Migriert alle Alt-Belege nacheinander. Bricht beim ersten Fehler ab; nächster App-Start versucht es erneut. */
-async function migrateLegacyReceipts(): Promise<void> {
-  if (migrationRunning) return;
-  migrationRunning = true;
-  try {
-    const { data: rows, error: err } = await supabase.from('expenses')
-      .select('id').not('receipt_image', 'is', null).is('receipt_path', null);
-    if (err || !rows?.length) return;
-    console.info(`[receipts] Migriere ${rows.length} Beleg(e) in den Storage…`);
-    for (const r of rows) {
-      if (!(await migrateOneReceipt(r.id as string))) return;
-    }
-    console.info('[receipts] Migration abgeschlossen');
-  } finally {
-    migrationRunning = false;
   }
 }
 
@@ -325,16 +264,10 @@ export function useStore(): StoreResult {
     let expensesLoaded = false;
 
     const queryExpenses = async () => {
-      const [list, withReceipt] = await Promise.all([
-        supabase.from('expenses').select(EXPENSE_LIST_COLUMNS).order('created_at', { ascending: false }),
-        // Alt-Belege (noch nicht migriert): nur die IDs, der NULL-Check liest den Beleg nicht
-        supabase.from('expenses').select('id').not('receipt_image', 'is', null),
-      ]);
-      if (list.error) throw new Error(list.error.message);
-      if (withReceipt.error) throw new Error(withReceipt.error.message);
-      const receiptIds = new Set((withReceipt.data ?? []).map(r => r.id as string));
-      return (list.data ?? []).map(r =>
-        dbToExpense({ ...r, has_receipt: Boolean(r.receipt_path) || receiptIds.has(r.id as string) }));
+      const { data, error: err } = await supabase
+        .from('expenses').select(EXPENSE_LIST_COLUMNS).order('created_at', { ascending: false });
+      if (err) throw new Error(err.message);
+      return (data ?? []).map(r => dbToExpense(r as Record<string, unknown>));
     };
 
     const fetchExpenses = async () => {
@@ -461,14 +394,10 @@ export function useStore(): StoreResult {
       fetchFixkosten(), fetchVertraege(), fetchVisitedCountries(), fetchCalendarEvents(),
       fetchDocuments(),
     ]).finally(() => { if (mounted) setLoading(false); });
-    const migrationTimer = setTimeout(() => { void migrateLegacyReceipts(); }, 3000);
 
     const channel = supabase
       .channel('db-changes')
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'expenses' }, () => {
-        receiptCache.clear(); // Beleg kann auf dem anderen Gerät geändert worden sein
-        void fetchExpenses();
-      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'expenses' }, fetchExpenses)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'settings' }, fetchSettings)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'kassensturz' }, fetchKassensturz)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'shopping_items' }, fetchShoppingItems)
@@ -493,7 +422,6 @@ export function useStore(): StoreResult {
 
     return () => {
       mounted = false;
-      clearTimeout(migrationTimer);
       clearInterval(poll);
       document.removeEventListener('visibilitychange', onVisible);
       window.removeEventListener('online', refresh);
@@ -570,7 +498,6 @@ export function useStore(): StoreResult {
       const receiptReplaced = expense.receiptImage !== undefined;
       const receiptRemoved  = !receiptReplaced && !expense.hasReceipt;
       const receiptTouched  = receiptReplaced || receiptRemoved;
-      if (receiptTouched) receiptCache.delete(expense.id);
       const current = expenses.find(e => e.id === expense.id);
       setExpenses(prev => prev.map(e => e.id === expense.id
         ? { ...expense, receiptPath: receiptTouched ? undefined : current?.receiptPath }
@@ -606,8 +533,7 @@ export function useStore(): StoreResult {
             split_ratio:   expense.splitRatio,
             date:          expense.date,
             notes:         expense.notes ?? null,
-            // Ersetzen wie Entfernen leeren auch eine evtl. noch nicht migrierte Altspalte
-            ...(receiptTouched ? { receipt_path: newPath, receipt_image: null } : {}),
+            ...(receiptTouched ? { receipt_path: newPath } : {}),
           }).eq('id', expense.id);
           if (err) {
             rollback(`Eintrag konnte nicht aktualisiert werden: ${err.message}`);
@@ -618,6 +544,7 @@ export function useStore(): StoreResult {
             const path = newPath;
             setExpenses(prev => prev.map(e => e.id === expense.id ? { ...e, receiptPath: path } : e));
           }
+          forgetReceipts([oldPath]);
           await removeReceiptFiles([oldPath]);
         } catch (err: unknown) {
           const msg = err instanceof Error ? err.message : String(err);
@@ -640,8 +567,9 @@ export function useStore(): StoreResult {
             setOpError(`Eintrag konnte nicht gelöscht werden: ${err.message}`);
             return;
           }
-          receiptCache.delete(id);
-          await removeReceiptFiles((deleted ?? []).map(r => r.receipt_path as string | null));
+          const paths = (deleted ?? []).map(r => r.receipt_path as string | null);
+          forgetReceipts(paths);
+          await removeReceiptFiles(paths);
         } catch (err: unknown) {
           const msg = err instanceof Error ? err.message : String(err);
           setExpenses(snapshot);
@@ -695,7 +623,9 @@ export function useStore(): StoreResult {
           const { data: deleted, error: expErr } = await supabase
             .from('expenses').delete().in('id', expenseIds).select('receipt_path');
           if (expErr) throw expErr;
-          await removeReceiptFiles((deleted ?? []).map(r => r.receipt_path as string | null));
+          const paths = (deleted ?? []).map(r => r.receipt_path as string | null);
+          forgetReceipts(paths);
+          await removeReceiptFiles(paths);
         }
         const { error: ksErr } = await supabase.from('kassensturz').delete().eq('id', ksId);
         if (ksErr) throw ksErr;
