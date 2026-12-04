@@ -82,14 +82,13 @@ export interface VertragsEntry {
   bezeichnung: string;
   notizen: string;
   createdAt: string;
-  /** 'telefon': vertragsende = Ende der Mindestlaufzeit, dazu Laufzeit und Kündigungsfrist */
-  vertragsart: Vertragsart;
+  /** vertragsende = Ende der Mindestlaufzeit (Beginn + Laufzeit, wird automatisch nachgezogen) */
   laufzeitMonate: number | null;
   kuendigungsfristMonate: number | null;
   verlaengerungAb: string | null;
+  /** Preis pro Monat in Euro, nur Dokumentation */
+  preisMonat: number | null;
 }
-
-export type Vertragsart = 'allgemein' | 'telefon';
 
 /** Datum (YYYY-MM-DD) plus n Monate; am Monatsende auf den letzten Tag gekürzt (31.01. + 1 → 28./29.02.) */
 export function addMonthsIso(iso: string, months: number): string {

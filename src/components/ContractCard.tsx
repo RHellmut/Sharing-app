@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
-import { Trash2, Paperclip, Download } from 'lucide-react';
+import { Trash2, Paperclip, Download, ChevronDown, AlertTriangle } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
-import { VertragsEntry, StoredDocument, Vertragsart, addMonthsIso } from '../types';
+import { VertragsEntry, StoredDocument, addMonthsIso } from '../types';
 import { useDocumentViewer, FileIcon, formatBytes } from './DocumentViewer';
 
 function formatDate(iso: string | null): string {
@@ -11,21 +11,22 @@ function formatDate(iso: string | null): string {
   });
 }
 
-const inputCls = 'w-full border border-gray-200 rounded-xl px-4 py-3 text-base text-gray-800 focus:outline-none focus:ring-2 focus:ring-slate-500';
+const priceFmt = new Intl.NumberFormat('de-DE', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const formatPrice = (n: number | null | undefined) => (n === null || n === undefined ? '' : priceFmt.format(n));
 
-const VERTRAGSARTEN: { id: Vertragsart; label: string }[] = [
-  { id: 'allgemein', label: 'Allgemein' },
-  { id: 'telefon',   label: 'Telefonvertrag' },
-];
+const inputCls = 'w-full border border-gray-200 rounded-xl px-4 py-3 text-base text-gray-800 focus:outline-none focus:ring-2 focus:ring-slate-500';
+const labelCls = 'text-xs text-gray-400 block mb-1.5 truncate';
 
 /** Datumsfeld: formatierte Anzeige, darüber unsichtbar der native Datepicker */
-function DateField({ label, value, onChange }: { label: string; value: string | null; onChange: (v: string) => void }) {
+function DateField({ label, value, onChange, display }: {
+  label: string; value: string | null; onChange: (v: string) => void; display?: React.ReactNode;
+}) {
   return (
-    <div>
-      <label className="text-xs text-gray-400 block mb-1.5 truncate">{label}</label>
+    <div className="min-w-0">
+      <label className={labelCls}>{label}</label>
       <div className="relative">
-        <div className="w-full border border-gray-200 rounded-xl px-3 py-3 bg-white text-gray-800 text-sm pointer-events-none select-none min-h-[46px]">
-          {value ? formatDate(value) : <span className="text-gray-400 text-xs">Datum wählen</span>}
+        <div className="w-full border border-gray-200 rounded-xl px-2.5 py-3 bg-white text-gray-800 text-sm pointer-events-none select-none min-h-[46px] whitespace-nowrap overflow-hidden">
+          {display ?? (value ? formatDate(value) : <span className="text-gray-400 text-xs">Datum wählen</span>)}
         </div>
         <input
           type="date"
@@ -39,27 +40,27 @@ function DateField({ label, value, onChange }: { label: string; value: string | 
   );
 }
 
-/** Ganze Monate (Laufzeit, Kündigungsfrist); gespeichert beim Verlassen des Felds */
-function MonthsField({ label, value, setValue, onSave }: {
-  label: string; value: string; setValue: (v: string) => void; onSave: () => void;
+/** Zahlenfeld mit Einheit rechts (Monate, €); gespeichert beim Verlassen des Felds */
+function UnitField({ label, value, setValue, onSave, unit, decimal = false }: {
+  label: string; value: string; setValue: (v: string) => void; onSave: () => void; unit: string; decimal?: boolean;
 }) {
   return (
-    <div>
-      <label className="text-xs text-gray-400 block mb-1.5 truncate">{label}</label>
+    <div className="min-w-0">
+      <label className={labelCls}>{label}</label>
       <div className="relative">
         <input
           type="text"
-          inputMode="numeric"
+          inputMode={decimal ? 'decimal' : 'numeric'}
           value={value}
-          onChange={e => setValue(e.target.value.replace(/[^0-9]/g, '').slice(0, 3))}
+          onChange={e => setValue(decimal
+            ? e.target.value.replace(/[^0-9,.]/g, '').slice(0, 9)
+            : e.target.value.replace(/[^0-9]/g, '').slice(0, 3))}
           onBlur={onSave}
           placeholder="–"
-          aria-label={`${label} in Monaten`}
-          className="w-full border border-gray-200 rounded-xl pl-3 pr-16 py-3 text-sm text-gray-800 min-h-[46px] focus:outline-none focus:ring-2 focus:ring-slate-500"
+          aria-label={label}
+          className="w-full border border-gray-200 rounded-xl pl-2.5 pr-9 py-3 text-sm text-gray-800 min-h-[46px] focus:outline-none focus:ring-2 focus:ring-slate-500"
         />
-        <span className="absolute right-3 top-1/2 -translate-y-1/2 text-xs text-gray-400 pointer-events-none">
-          {value === '1' ? 'Monat' : 'Monate'}
-        </span>
+        <span className="absolute right-2.5 top-1/2 -translate-y-1/2 text-xs text-gray-400 pointer-events-none">{unit}</span>
       </div>
     </div>
   );
@@ -82,7 +83,10 @@ interface Props {
   onGetBlob:    (storagePath: string) => Promise<Blob | null>;
 }
 
-/** Eine Vertragskarte: Anbieter, Laufzeit, Kündigung, Notizen. */
+/**
+ * Eine Vertragskarte. Oben immer sichtbar: Beginn, Ende, Preis.
+ * Aufgeklappt: Anbieter, Laufzeit, Kündigungsfrist, Kündigung, Unterlagen, Notizen.
+ */
 export function ContractCard({ contractKey: key, entry, Icon, fixedLabel, onUpdate, onDelete, files, onUploadFile, onDeleteFile, onGetBlob }: Props) {
   // Texteingaben lokal halten und erst beim Verlassen des Felds speichern
   const [name,          setName]          = useState(entry?.bezeichnung ?? '');
@@ -91,10 +95,22 @@ export function ContractCard({ contractKey: key, entry, Icon, fixedLabel, onUpda
   const [notizen,       setNotizen]       = useState(entry?.notizen ?? '');
   const [laufzeit,      setLaufzeit]      = useState(entry?.laufzeitMonate?.toString() ?? '');
   const [frist,         setFrist]         = useState(entry?.kuendigungsfristMonate?.toString() ?? '');
+  const [preis,         setPreis]         = useState(formatPrice(entry?.preisMonat));
+  const [expanded,      setExpanded]      = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [uploading,     setUploading]     = useState(false);
   const [confirmFileId, setConfirmFileId] = useState<string | null>(null);
   const viewer = useDocumentViewer(onGetBlob);
+
+  useEffect(() => {
+    setName(entry?.bezeichnung ?? '');
+    setAnbieter(entry?.anbieter ?? '');
+    setNeuerAnbieter(entry?.neuerAnbieter ?? '');
+    setNotizen(entry?.notizen ?? '');
+    setLaufzeit(entry?.laufzeitMonate?.toString() ?? '');
+    setFrist(entry?.kuendigungsfristMonate?.toString() ?? '');
+    setPreis(formatPrice(entry?.preisMonat));
+  }, [entry]);
 
   async function handleFiles(list: FileList | null) {
     if (!list?.length) return;
@@ -109,15 +125,6 @@ export function ContractCard({ contractKey: key, entry, Icon, fixedLabel, onUpda
     }
   }
 
-  useEffect(() => {
-    setName(entry?.bezeichnung ?? '');
-    setAnbieter(entry?.anbieter ?? '');
-    setNeuerAnbieter(entry?.neuerAnbieter ?? '');
-    setNotizen(entry?.notizen ?? '');
-    setLaufzeit(entry?.laufzeitMonate?.toString() ?? '');
-    setFrist(entry?.kuendigungsfristMonate?.toString() ?? '');
-  }, [entry]);
-
   const gekuendigt = entry?.gekuendigt ?? false;
   const saveText = (field: string, value: string, current: string | undefined) => {
     if (value !== (current ?? '')) onUpdate(key, field, value);
@@ -126,20 +133,29 @@ export function ContractCard({ contractKey: key, entry, Icon, fixedLabel, onUpda
     const n = value === '' ? null : Number(value);
     if (n !== (current ?? null)) onUpdate(key, field, n);
   };
+  const savePreis = () => {
+    const raw = preis.trim();
+    // "1.234,56" und "29.99" verstehen
+    const normalized = raw.includes(',') ? raw.replace(/\./g, '').replace(',', '.') : raw;
+    const n = raw === '' ? null : Number(normalized);
+    if (n !== null && !Number.isFinite(n)) { setPreis(formatPrice(entry?.preisMonat)); return; }
+    const rounded = n === null ? null : Math.round(n * 100) / 100;
+    if (rounded !== (entry?.preisMonat ?? null)) onUpdate(key, 'preisMonat', rounded);
+    else setPreis(formatPrice(entry?.preisMonat));
+  };
 
-  // Telefonvertrag: letzter Kündigungstermin = Ende Mindestlaufzeit minus Kündigungsfrist
-  const isTelefon = entry?.vertragsart === 'telefon';
-  const letzteKuendigung = isTelefon && entry?.vertragsende && entry.kuendigungsfristMonate !== null
+  // Letzter Kündigungstermin = Ende der Mindestlaufzeit minus Kündigungsfrist
+  const letzteKuendigung = !entry?.unbegrenzt && entry?.vertragsende && entry.kuendigungsfristMonate !== null
     ? addMonthsIso(entry.vertragsende, -entry.kuendigungsfristMonate)
     : null;
-  const kuendigungHint = (() => {
+  const kuendigungTage = (() => {
     if (!letzteKuendigung || gekuendigt) return null;
     const today = new Date(); today.setHours(12, 0, 0, 0);
-    const days = Math.round((new Date(letzteKuendigung + 'T12:00:00').getTime() - today.getTime()) / 86_400_000);
-    if (days < 0)   return { text: 'Termin ist vorbei', urgent: false };
-    if (days === 0) return { text: 'Heute!', urgent: true };
-    return { text: days === 1 ? 'noch 1 Tag' : `noch ${days} Tage`, urgent: days <= 60 };
+    return Math.round((new Date(letzteKuendigung + 'T12:00:00').getTime() - today.getTime()) / 86_400_000);
   })();
+  const tageText = (d: number) => (d === 0 ? 'heute' : d === 1 ? 'noch 1 Tag' : `noch ${d} Tage`);
+  // Steht der Kündigungstermin bevor, auch im zugeklappten Zustand warnen
+  const kuendigungBald = kuendigungTage !== null && kuendigungTage >= 0 && kuendigungTage <= 60;
 
   return (
     <div className="bg-white rounded-xl shadow-sm border border-gray-100 overflow-hidden">
@@ -157,6 +173,9 @@ export function ContractCard({ contractKey: key, entry, Icon, fixedLabel, onUpda
             className="flex-1 min-w-0 font-medium text-gray-700 text-sm bg-transparent focus:outline-none focus:ring-2 focus:ring-slate-400 rounded-md px-1 -mx-1"
           />
         )}
+        {fixedLabel && entry?.anbieter && (
+          <span className="text-xs text-gray-400 truncate min-w-0">· {entry.anbieter}</span>
+        )}
         {gekuendigt && (
           <span className={`${fixedLabel ? 'ml-auto' : ''} text-[10px] font-semibold uppercase tracking-wide bg-amber-100 text-amber-700 px-2 py-0.5 rounded-full flex-shrink-0`}>
             Gekündigt
@@ -166,7 +185,7 @@ export function ContractCard({ contractKey: key, entry, Icon, fixedLabel, onUpda
           <button
             type="button"
             onClick={() => setConfirmDelete(true)}
-            className={`${!gekuendigt && fixedLabel ? 'ml-auto' : ''} p-1.5 text-gray-300 hover:text-red-500 hover:bg-red-50 rounded-lg transition-colors flex-shrink-0`}
+            className="p-1.5 text-gray-300 hover:text-red-500 hover:bg-red-50 rounded-lg transition-colors flex-shrink-0"
             aria-label="Vertrag löschen"
           >
             <Trash2 size={15} />
@@ -190,25 +209,37 @@ export function ContractCard({ contractKey: key, entry, Icon, fixedLabel, onUpda
         </div>
       )}
 
-      <div className="px-4 py-4 space-y-4">
-        {/* Vertragsart — nur bei eigenen Verträgen wählbar */}
-        {!fixedLabel && (
-          <div className="flex gap-1 bg-gray-100 rounded-xl p-1">
-            {VERTRAGSARTEN.map(a => (
-              <button
-                key={a.id}
-                type="button"
-                onClick={() => { if ((entry?.vertragsart ?? 'allgemein') !== a.id) onUpdate(key, 'vertragsart', a.id); }}
-                className={`flex-1 py-1.5 rounded-lg text-xs font-medium transition-all ${
-                  (entry?.vertragsart ?? 'allgemein') === a.id ? 'bg-white text-slate-800 shadow-sm' : 'text-gray-500'
-                }`}
-              >
-                {a.label}
-              </button>
-            ))}
-          </div>
+      {/* Das Wichtigste auf einen Blick */}
+      <div className="px-4 pt-4 pb-3">
+        <div className="grid grid-cols-3 gap-2">
+          <DateField label="Beginn" value={entry?.vertragsbeginn ?? null}
+            onChange={v => onUpdate(key, 'vertragsbeginn', v)} />
+          <DateField label="Ende" value={entry?.vertragsende ?? null}
+            onChange={v => onUpdate(key, 'vertragsende', v)}
+            display={entry?.unbegrenzt ? <span className="font-medium text-slate-700">Unbegrenzt</span> : undefined} />
+          <UnitField label="Preis / Monat" value={preis} setValue={setPreis} onSave={savePreis} unit="€" decimal />
+        </div>
+
+        {kuendigungBald && !expanded && (
+          <p className="flex items-center gap-1.5 text-xs text-amber-700 bg-amber-50 rounded-lg px-2.5 py-1.5 mt-3">
+            <AlertTriangle size={13} className="flex-shrink-0" />
+            Kündigen bis {formatDate(letzteKuendigung)} ({tageText(kuendigungTage!)})
+          </p>
         )}
 
+        <button
+          type="button"
+          onClick={() => setExpanded(x => !x)}
+          aria-expanded={expanded}
+          className="w-full flex items-center justify-center gap-1 mt-3 py-1.5 text-xs font-medium text-slate-600"
+        >
+          {expanded ? 'Weniger anzeigen' : `Details${files.length ? ` & Unterlagen (${files.length})` : ''}`}
+          <ChevronDown size={14} className={`transition-transform ${expanded ? 'rotate-180' : ''}`} />
+        </button>
+      </div>
+
+      {expanded && (
+      <div className="px-4 pb-4 pt-3 space-y-4 border-t border-gray-50">
         {/* Anbieter */}
         <div>
           <label className="text-xs text-gray-400 block mb-1.5">Anbieter</label>
@@ -222,77 +253,42 @@ export function ContractCard({ contractKey: key, entry, Icon, fixedLabel, onUpda
           />
         </div>
 
-        {isTelefon ? (
-          /* Telefonvertrag: Laufzeit-Angaben wie im Kundenportal */
-          <div className="space-y-4">
-            <div className="grid grid-cols-2 gap-3">
-              <DateField label="Vertragsbeginn" value={entry?.vertragsbeginn ?? null}
-                onChange={v => onUpdate(key, 'vertragsbeginn', v)} />
-              <MonthsField label="Laufzeit" value={laufzeit} setValue={setLaufzeit}
-                onSave={() => saveMonths('laufzeitMonate', laufzeit, entry?.laufzeitMonate)} />
-            </div>
-            <div className="grid grid-cols-2 gap-3">
-              <DateField label="Ende Mindestlaufzeit" value={entry?.vertragsende ?? null}
-                onChange={v => onUpdate(key, 'vertragsende', v)} />
-              <DateField label="Verlängerung möglich ab" value={entry?.verlaengerungAb ?? null}
-                onChange={v => onUpdate(key, 'verlaengerungAb', v)} />
-            </div>
-            <div className="grid grid-cols-2 gap-3">
-              <MonthsField label="Kündigungsfrist" value={frist} setValue={setFrist}
-                onSave={() => saveMonths('kuendigungsfristMonate', frist, entry?.kuendigungsfristMonate)} />
-              <div>
-                <label className="text-xs text-gray-400 block mb-1.5">Letzter Kündigungstermin</label>
-                <div className="w-full border border-gray-100 bg-gray-50 rounded-xl px-3 py-3 text-sm min-h-[46px] select-none">
-                  {letzteKuendigung
-                    ? <span className="font-semibold text-gray-800">{formatDate(letzteKuendigung)}</span>
-                    : <span className="text-gray-400 text-xs">wird berechnet</span>}
-                </div>
-                {kuendigungHint && (
-                  <p className={`text-[11px] mt-1 ${kuendigungHint.urgent ? 'text-amber-600 font-medium' : 'text-gray-400'}`}>
-                    {kuendigungHint.text}
-                  </p>
-                )}
-              </div>
-            </div>
-          </div>
-        ) : (
-          /* Laufzeit */
+        {/* Laufzeit & Kündigung */}
         <div className="grid grid-cols-2 gap-3">
-          {(['vertragsbeginn', 'vertragsende'] as const).map(field => (
-            <div key={field}>
-              <label className="text-xs text-gray-400 block mb-1.5">
-                {field === 'vertragsbeginn' ? 'Vertragsbeginn' : 'Vertragsende'}
-              </label>
-              <div className="relative">
-                <div className="w-full border border-gray-200 rounded-xl px-3 py-3 bg-white text-gray-800 text-sm pointer-events-none select-none min-h-[46px]">
-                  {field === 'vertragsende' && entry?.unbegrenzt
-                    ? <span className="font-medium text-slate-700">Unbegrenzt</span>
-                    : entry?.[field]
-                      ? formatDate(entry[field])
-                      : <span className="text-gray-400 text-xs">Datum wählen</span>}
-                </div>
-                <input
-                  type="date"
-                  value={entry?.[field] ?? ''}
-                  onChange={e => onUpdate(key, field, e.target.value)}
-                  className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
-                />
-              </div>
-              {field === 'vertragsende' && (
-                <label className="flex items-center gap-2 mt-2 cursor-pointer select-none">
-                  <input
-                    type="checkbox"
-                    checked={entry?.unbegrenzt ?? false}
-                    onChange={e => onUpdate(key, 'unbegrenzt', e.target.checked)}
-                    className="w-4 h-4 accent-slate-700"
-                  />
-                  <span className="text-xs text-gray-600">Unbegrenzt</span>
-                </label>
-              )}
-            </div>
-          ))}
+          <UnitField label="Laufzeit" value={laufzeit} setValue={setLaufzeit} unit="Mon."
+            onSave={() => saveMonths('laufzeitMonate', laufzeit, entry?.laufzeitMonate)} />
+          <UnitField label="Kündigungsfrist" value={frist} setValue={setFrist} unit="Mon."
+            onSave={() => saveMonths('kuendigungsfristMonate', frist, entry?.kuendigungsfristMonate)} />
         </div>
+        <label className="flex items-center gap-2 -mt-1 cursor-pointer select-none">
+          <input
+            type="checkbox"
+            checked={entry?.unbegrenzt ?? false}
+            onChange={e => onUpdate(key, 'unbegrenzt', e.target.checked)}
+            className="w-4 h-4 accent-slate-700"
+          />
+          <span className="text-xs text-gray-600">Unbegrenzt (kein Vertragsende)</span>
+        </label>
+        {laufzeit && !entry?.unbegrenzt && (
+          <p className="text-[11px] text-gray-400 -mt-2">Ende = Beginn + Laufzeit, wird automatisch berechnet.</p>
         )}
+        <div className="grid grid-cols-2 gap-3">
+          <DateField label="Verlängerung möglich ab" value={entry?.verlaengerungAb ?? null}
+            onChange={v => onUpdate(key, 'verlaengerungAb', v)} />
+          <div className="min-w-0">
+            <label className={labelCls}>Letzter Kündigungstermin</label>
+            <div className="w-full border border-gray-100 bg-gray-50 rounded-xl px-2.5 py-3 text-sm min-h-[46px] select-none">
+              {letzteKuendigung
+                ? <span className="font-semibold text-gray-800">{formatDate(letzteKuendigung)}</span>
+                : <span className="text-gray-400 text-xs">Ende + Frist nötig</span>}
+            </div>
+            {kuendigungTage !== null && (
+              <p className={`text-[11px] mt-1 ${kuendigungBald ? 'text-amber-600 font-medium' : 'text-gray-400'}`}>
+                {kuendigungTage < 0 ? 'Termin ist vorbei' : tageText(kuendigungTage)}
+              </p>
+            )}
+          </div>
+        </div>
 
         {/* Kündigung */}
         <label className="flex items-center gap-3 cursor-pointer select-none pt-1">
@@ -421,12 +417,13 @@ export function ContractCard({ contractKey: key, entry, Icon, fixedLabel, onUpda
             value={notizen}
             onChange={e => setNotizen(e.target.value)}
             onBlur={() => saveText('notizen', notizen, entry?.notizen)}
-            placeholder="z.B. Vertragsnummer, Tarif, Kosten pro Monat…"
+            placeholder="z.B. Vertragsnummer, Tarif…"
             rows={2}
             className={`${inputCls} resize-none`}
           />
         </div>
       </div>
+      )}
       {viewer.modal}
     </div>
   );

@@ -122,10 +122,11 @@ create table if not exists public.vertraege (
   bezeichnung    text    not null default '',     -- Name eigener Verträge (z.B. "Handyvertrag"); leer bei strom/internet
   notizen        text    not null default '',
   created_at     timestamptz not null default now(),
-  vertragsart    text    not null default 'allgemein' check (vertragsart in ('allgemein', 'telefon')),
-  laufzeit_monate         integer,               -- nur Telefonverträge
-  kuendigungsfrist_monate integer,               -- nur Telefonverträge
-  verlaengerung_ab        date                   -- nur Telefonverträge
+  vertragsart    text    not null default 'allgemein' check (vertragsart in ('allgemein', 'telefon')),  -- nicht mehr genutzt
+  laufzeit_monate         integer,
+  kuendigungsfrist_monate integer,
+  verlaengerung_ab        date,
+  preis_monat             numeric(10,2)          -- Preis pro Monat (nur Dokumentation)
 );
 
 insert into public.vertraege (key) values ('strom'), ('internet')
@@ -473,3 +474,10 @@ begin
       check (vertragsart in ('allgemein', 'telefon'));
   end if;
 end $$;
+
+-- ============================================================
+-- Migration: Monatspreis für Verträge
+-- Laufzeit, Kündigungsfrist und "Verlängerung möglich ab" gelten jetzt für
+-- alle Verträge; die Spalte vertragsart wird von der App nicht mehr genutzt.
+-- ============================================================
+alter table public.vertraege add column if not exists preis_monat numeric(10,2);

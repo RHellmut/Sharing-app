@@ -1,5 +1,5 @@
 import { useState, useEffect, useMemo } from 'react';
-import { Expense, Settings, Kassensturz, KassensturzPeriodData, ShoppingItem, FixkostenAmounts, VertragsEntry, Vertragsart, CalendarEvent, CalendarPerson, StoredDocument, addMonthsIso } from './types';
+import { Expense, Settings, Kassensturz, KassensturzPeriodData, ShoppingItem, FixkostenAmounts, VertragsEntry, CalendarEvent, CalendarPerson, StoredDocument, addMonthsIso } from './types';
 import { DEFAULT_SETTINGS } from './constants';
 import { supabase } from './supabaseClient';
 
@@ -203,7 +203,7 @@ export interface StoreResult {
   resetShoppingList:    () => Promise<void>;
   updateFixkosten:      (key: string, person: 'person1' | 'person2', amount: number) => void;
   updateVertrag:        (key: string, field: string, value: string | boolean | number | null) => void;
-  addVertrag:           (bezeichnung: string, vertragsart?: Vertragsart) => void;
+  addVertrag:           (bezeichnung: string) => void;
   deleteVertrag:        (key: string) => void;
   toggleVisitedCountry: (code: string) => void;
   addCalendarEvent:     (event: CalendarEvent) => void;
@@ -349,10 +349,11 @@ export function useStore(): StoreResult {
           bezeichnung:     (row.bezeichnung    as string)         ?? '',
           notizen:         (row.notizen        as string)         ?? '',
           createdAt:       (row.created_at     as string)         ?? '',
-          vertragsart:     (row.vertragsart === 'telefon' ? 'telefon' : 'allgemein'),
           laufzeitMonate:         (row.laufzeit_monate         as number | null) ?? null,
           kuendigungsfristMonate: (row.kuendigungsfrist_monate as number | null) ?? null,
           verlaengerungAb:        (row.verlaengerung_ab        as string | null) ?? null,
+          // numeric kommt von PostgREST als Zahl oder String
+          preisMonat:             row.preis_monat === null || row.preis_monat === undefined ? null : Number(row.preis_monat),
         };
       }
       setVertraege(map);
@@ -759,28 +760,27 @@ export function useStore(): StoreResult {
         key, anbieter: '', vertragsbeginn: null, vertragsende: null,
         gekuendigt: false, neuerAnbieter: '', laeuftAb: null, unbegrenzt: false,
         bezeichnung: '', notizen: '', createdAt: new Date().toISOString(),
-        vertragsart: 'allgemein', laufzeitMonate: null, kuendigungsfristMonate: null, verlaengerungAb: null,
+        laufzeitMonate: null, kuendigungsfristMonate: null, verlaengerungAb: null, preisMonat: null,
       };
       // Textfelder sind in der DB "not null default ''" — leer bleibt leer, nicht null
-      const TEXT_FIELDS = ['anbieter', 'neuerAnbieter', 'bezeichnung', 'notizen', 'vertragsart'];
-      const NUMBER_FIELDS = ['laufzeitMonate', 'kuendigungsfristMonate'];
+      const TEXT_FIELDS = ['anbieter', 'neuerAnbieter', 'bezeichnung', 'notizen'];
+      const MONTH_FIELDS = ['laufzeitMonate', 'kuendigungsfristMonate'];
+      const toNumber = (v: typeof value) =>
+        v === null || v === '' || typeof v === 'boolean' || !Number.isFinite(Number(v)) ? null : Math.max(0, Number(v));
       const fieldValue = typeof value === 'boolean' ? value
         : TEXT_FIELDS.includes(field) ? value
-        : NUMBER_FIELDS.includes(field)
-          ? (value === null || value === '' || !Number.isFinite(Number(value)) ? null : Math.max(0, Math.round(Number(value))))
-          : (value || null);
+        : MONTH_FIELDS.includes(field) ? (toNumber(value) === null ? null : Math.round(toNumber(value)!))
+        : field === 'preisMonat' ? (toNumber(value) === null ? null : Math.round(toNumber(value)! * 100) / 100)
+        : (value || null);
       const updated: VertragsEntry = { ...current, [field]: fieldValue };
       // Unbegrenzt und ein Enddatum schließen sich aus
       if (field === 'unbegrenzt' && value === true) updated.vertragsende = null;
       if (field === 'vertragsende' && fieldValue) updated.unbegrenzt = false;
-      // Telefonvertrag: Mindestlaufzeit endet "Beginn + Laufzeit" — automatisch
-      // nachziehen, wenn sich eins davon ändert (von Hand überschreibbar)
-      if (updated.vertragsart === 'telefon') {
-        updated.unbegrenzt = false;
-        if (['vertragsbeginn', 'laufzeitMonate', 'vertragsart'].includes(field)
-            && updated.vertragsbeginn && updated.laufzeitMonate) {
-          updated.vertragsende = addMonthsIso(updated.vertragsbeginn, updated.laufzeitMonate);
-        }
+      // Mindestlaufzeit endet "Beginn + Laufzeit" — automatisch nachziehen, wenn
+      // sich eins davon ändert (von Hand überschreibbar, nicht bei unbegrenzt)
+      if (['vertragsbeginn', 'laufzeitMonate'].includes(field) && !updated.unbegrenzt
+          && updated.vertragsbeginn && updated.laufzeitMonate) {
+        updated.vertragsende = addMonthsIso(updated.vertragsbeginn, updated.laufzeitMonate);
       }
       setVertraege(prev => ({ ...prev, [key]: updated }));
       void (async () => {
@@ -796,10 +796,10 @@ export function useStore(): StoreResult {
             unbegrenzt:     updated.unbegrenzt,
             bezeichnung:    updated.bezeichnung,
             notizen:        updated.notizen,
-            vertragsart:    updated.vertragsart,
             laufzeit_monate:         updated.laufzeitMonate,
             kuendigungsfrist_monate: updated.kuendigungsfristMonate,
             verlaengerung_ab:        updated.verlaengerungAb ?? null,
+            preis_monat:             updated.preisMonat,
           });
           if (err) {
             setVertraege(snapshot);
@@ -813,7 +813,7 @@ export function useStore(): StoreResult {
       })();
     },
 
-    addVertrag(bezeichnung: string, vertragsart: Vertragsart = 'allgemein') {
+    addVertrag(bezeichnung: string) {
       const name = bezeichnung.trim();
       if (!name) return;
       const snapshot = vertraege;
@@ -821,14 +821,13 @@ export function useStore(): StoreResult {
         key: crypto.randomUUID(), anbieter: '', vertragsbeginn: null, vertragsende: null,
         gekuendigt: false, neuerAnbieter: '', laeuftAb: null, unbegrenzt: false,
         bezeichnung: name, notizen: '', createdAt: new Date().toISOString(),
-        vertragsart, laufzeitMonate: null, kuendigungsfristMonate: null, verlaengerungAb: null,
+        laufzeitMonate: null, kuendigungsfristMonate: null, verlaengerungAb: null, preisMonat: null,
       };
       setVertraege(prev => ({ ...prev, [entry.key]: entry }));
       void (async () => {
         try {
           const { error: err } = await supabase.from('vertraege').insert({
             key: entry.key, bezeichnung: entry.bezeichnung, created_at: entry.createdAt,
-            vertragsart: entry.vertragsart,
           });
           if (err) {
             setVertraege(snapshot);

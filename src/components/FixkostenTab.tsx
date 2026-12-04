@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
-import { Home, Tv, Zap, Wifi, FileText, Plus, Smartphone } from 'lucide-react';
+import { Home, Tv, Zap, Wifi, FileText, Plus } from 'lucide-react';
 import { ContractCard } from './ContractCard';
-import { FixkostenAmounts, VertragsEntry, Vertragsart, Settings, StoredDocument } from '../types';
+import { FixkostenAmounts, VertragsEntry, Settings, StoredDocument } from '../types';
 import { formatCurrency } from '../calculations';
 
 /* ── shared constants ─────────────────────────────────── */
@@ -28,7 +28,7 @@ interface Props {
   settings:        Settings;
   onUpdate:        (key: string, person: 'person1' | 'person2', amount: number) => void;
   onUpdateVertrag: (key: string, field: string, value: string | boolean | number | null) => void;
-  onAddVertrag:    (bezeichnung: string, vertragsart: Vertragsart) => void;
+  onAddVertrag:    (bezeichnung: string) => void;
   onDeleteVertrag: (key: string) => void;
   /** Vertragsunterlagen: Dokumente mit vertragKey */
   contractFiles:   StoredDocument[];
@@ -108,10 +108,9 @@ export function FixkostenTab({ fixkosten, vertraege, settings, onUpdate, onUpdat
     .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
   const [adding, setAdding] = useState(false);
   const [newName, setNewName] = useState('');
-  const [newArt,  setNewArt]  = useState<Vertragsart>('telefon');
   const submitNew = () => {
     if (!newName.trim()) return;
-    onAddVertrag(newName, newArt);
+    onAddVertrag(newName);
     setNewName('');
     setAdding(false);
   };
@@ -228,7 +227,7 @@ export function FixkostenTab({ fixkosten, vertraege, settings, onUpdate, onUpdat
       {subTab === 'vertraege' && (
         <>
           <p className="text-xs text-gray-400">
-            Strom und Internet sowie eigene Verträge — nur zur Dokumentation, sie zählen nicht zur Kostenverteilung.
+            Strom, Internet und eigene Verträge — nur zur Dokumentation, sie zählen nicht zur Kostenverteilung. Für Laufzeit, Kündigung und Unterlagen eine Karte aufklappen.
           </p>
 
           {CONTRACT_ITEMS.map(({ key, label, Icon }) => (
@@ -237,30 +236,19 @@ export function FixkostenTab({ fixkosten, vertraege, settings, onUpdate, onUpdat
           ))}
 
           {customContracts.map(v => (
-            <ContractCard key={v.key} contractKey={v.key} entry={v} Icon={v.vertragsart === 'telefon' ? Smartphone : FileText}
+            <ContractCard key={v.key} contractKey={v.key} entry={v} Icon={FileText}
               onUpdate={onUpdateVertrag} onDelete={onDeleteVertrag} {...fileProps(v.key)} />
           ))}
 
           {adding ? (
             <div className="bg-white rounded-xl shadow-sm border border-gray-100 p-4 space-y-3">
-              <label className="text-xs text-gray-400 block">Vertragsart</label>
-              <div className="grid grid-cols-2 gap-2">
-                {([['telefon', 'Telefonvertrag'], ['allgemein', 'Allgemein']] as const).map(([id, label]) => (
-                  <button key={id} type="button" onClick={() => setNewArt(id)}
-                    className={`py-2.5 rounded-xl text-sm font-medium transition-all ${
-                      newArt === id ? 'bg-slate-700 text-white' : 'bg-gray-100 text-gray-600'
-                    }`}>
-                    {label}
-                  </button>
-                ))}
-              </div>
               <label className="text-xs text-gray-400 block">Bezeichnung</label>
               <input
                 type="text"
                 value={newName}
                 onChange={e => setNewName(e.target.value)}
                 onKeyDown={e => { if (e.key === 'Enter') submitNew(); }}
-                placeholder={newArt === 'telefon' ? 'z.B. Handyvertrag René' : 'z.B. Fitnessstudio'}
+                placeholder="z.B. Handyvertrag René"
                 autoFocus
                 className="w-full border border-gray-200 rounded-xl px-4 py-3 text-base text-gray-800 focus:outline-none focus:ring-2 focus:ring-slate-500"
               />
