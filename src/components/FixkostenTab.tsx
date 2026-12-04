@@ -259,9 +259,11 @@ export function FixkostenTab({ fixkosten, vertraege, settings, onUpdate, onUpdat
                         </label>
                         <div className="relative">
                           <div className="w-full border border-gray-200 rounded-xl px-3 py-3 bg-white text-gray-800 text-sm pointer-events-none select-none min-h-[46px]">
-                            {entry?.[field]
-                              ? formatDate(entry[field])
-                              : <span className="text-gray-400 text-xs">Datum wählen</span>
+                            {field === 'vertragsende' && entry?.unbegrenzt
+                              ? <span className="font-medium text-slate-700">Unbegrenzt</span>
+                              : entry?.[field]
+                                ? formatDate(entry[field])
+                                : <span className="text-gray-400 text-xs">Datum wählen</span>
                             }
                           </div>
                           <input
@@ -271,6 +273,17 @@ export function FixkostenTab({ fixkosten, vertraege, settings, onUpdate, onUpdat
                             className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
                           />
                         </div>
+                        {field === 'vertragsende' && (
+                          <label className="flex items-center gap-2 mt-2 cursor-pointer select-none">
+                            <input
+                              type="checkbox"
+                              checked={entry?.unbegrenzt ?? false}
+                              onChange={e => onUpdateVertrag(key, 'unbegrenzt', e.target.checked)}
+                              className="w-4 h-4 accent-slate-700"
+                            />
+                            <span className="text-xs text-gray-600">Unbegrenzt</span>
+                          </label>
+                        )}
                       </div>
                     ))}
                   </div>

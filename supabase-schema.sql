@@ -117,7 +117,8 @@ create table if not exists public.vertraege (
   vertragsende   date,
   gekuendigt     boolean not null default false,
   neuer_anbieter text    not null default '',
-  laeuft_ab      date
+  laeuft_ab      date,
+  unbegrenzt     boolean not null default false  -- Vertragsende unbegrenzt (vertragsende dann leer)
 );
 
 insert into public.vertraege (key) values ('strom'), ('internet')
@@ -356,3 +357,10 @@ do $$ begin
     alter table public.expenses drop column receipt_image;
   end if;
 end $$;
+
+-- ============================================================
+-- Migration: Verträge mit unbegrenztem Vertragsende
+-- (VOR dem Deploy der App-Version ausführen, die die Spalte schreibt)
+-- ============================================================
+
+alter table public.vertraege add column if not exists unbegrenzt boolean not null default false;

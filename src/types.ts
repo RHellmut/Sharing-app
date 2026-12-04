@@ -72,6 +72,8 @@ export interface VertragsEntry {
   gekuendigt: boolean;
   neuerAnbieter: string;
   laeuftAb: string | null;
+  /** Vertragsende unbegrenzt — vertragsende ist dann leer */
+  unbegrenzt: boolean;
 }
 
 /** 'abfall' = grauer Import-Termin (Abfallkalender), nicht im Formular wählbar */

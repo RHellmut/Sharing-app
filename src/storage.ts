@@ -343,6 +343,7 @@ export function useStore(): StoreResult {
           gekuendigt:      (row.gekuendigt     as boolean)        ?? false,
           neuerAnbieter:   (row.neuer_anbieter as string)         ?? '',
           laeuftAb:        (row.laeuft_ab      as string | null)  ?? null,
+          unbegrenzt:      (row.unbegrenzt     as boolean)        ?? false,
         };
       }
       setVertraege(map);
@@ -743,10 +744,13 @@ export function useStore(): StoreResult {
       const snapshot = vertraege;
       const current: VertragsEntry = vertraege[key] ?? {
         key, anbieter: '', vertragsbeginn: null, vertragsende: null,
-        gekuendigt: false, neuerAnbieter: '', laeuftAb: null,
+        gekuendigt: false, neuerAnbieter: '', laeuftAb: null, unbegrenzt: false,
       };
       const fieldValue = typeof value === 'boolean' ? value : (value || null);
       const updated: VertragsEntry = { ...current, [field]: fieldValue };
+      // Unbegrenzt und ein Enddatum schließen sich aus
+      if (field === 'unbegrenzt' && value === true) updated.vertragsende = null;
+      if (field === 'vertragsende' && fieldValue) updated.unbegrenzt = false;
       setVertraege(prev => ({ ...prev, [key]: updated }));
       void (async () => {
         try {
@@ -758,6 +762,7 @@ export function useStore(): StoreResult {
             gekuendigt:     updated.gekuendigt,
             neuer_anbieter: updated.neuerAnbieter,
             laeuft_ab:      updated.laeuftAb       ?? null,
+            unbegrenzt:     updated.unbegrenzt,
           });
           if (err) {
             setVertraege(snapshot);
