@@ -207,8 +207,8 @@ export interface StoreResult {
   addCalendarEvent:     (event: CalendarEvent) => void;
   deleteCalendarEvent:  (id: string) => void;
   updateCalendarEvent:  (event: CalendarEvent) => void;
-  addDocument:          (name: string, category: StoredDocument['category'], file: File) => Promise<void>;
-  updateDocument:       (id: string, name: string, category: StoredDocument['category']) => void;
+  addDocument:          (name: string, location: StoredDocument['location'], category: StoredDocument['category'], file: File) => Promise<void>;
+  updateDocument:       (id: string, name: string, location: StoredDocument['location'], category: StoredDocument['category']) => void;
   deleteDocument:       (id: string) => void;
   getDocumentUrl:       (storagePath: string) => Promise<string | null>;
   getDocumentBlob:      (storagePath: string) => Promise<Blob | null>;
@@ -381,7 +381,10 @@ export function useStore(): StoreResult {
       setDocuments((data ?? []).map(r => ({
         id:          r.id as string,
         name:        r.name as string,
-        category:    r.category as StoredDocument['category'],
+        // Ältere App-Stände schreiben noch die frühere Kategorie "fatschenbrunn":
+        // die ist jetzt ein Ort, die Datei landet dort unter Sonstige Dateien
+        location:    (r.category === 'fatschenbrunn' ? 'fatschenbrunn' : (r.location ?? 'stuttgart')) as StoredDocument['location'],
+        category:    (r.category === 'fatschenbrunn' ? 'sonstiges' : r.category) as StoredDocument['category'],
         mimeType:    r.mime_type as string,
         sizeBytes:   Number(r.size_bytes),
         storagePath: r.storage_path as string,
@@ -880,7 +883,7 @@ export function useStore(): StoreResult {
       })();
     },
 
-    async addDocument(name: string, category: StoredDocument['category'], file: File) {
+    async addDocument(name: string, location: StoredDocument['location'], category: StoredDocument['category'], file: File) {
       const id = crypto.randomUUID();
       const storagePath = `${id}/${toStorageKey(file.name)}`;
       try {
@@ -892,6 +895,7 @@ export function useStore(): StoreResult {
         const doc: StoredDocument = {
           id,
           name: name || file.name,
+          location,
           category,
           mimeType: file.type || 'application/octet-stream',
           sizeBytes: file.size,
@@ -902,6 +906,7 @@ export function useStore(): StoreResult {
         const { error: dbErr } = await supabase.from('documents').insert({
           id:           doc.id,
           name:         doc.name,
+          location:     doc.location,
           category:     doc.category,
           mime_type:    doc.mimeType,
           size_bytes:   doc.sizeBytes,
@@ -920,7 +925,7 @@ export function useStore(): StoreResult {
       }
     },
 
-    updateDocument(id: string, name: string, category: StoredDocument['category']) {
+    updateDocument(id: string, name: string, location: StoredDocument['location'], category: StoredDocument['category']) {
       const doc = documents.find(d => d.id === id);
       if (!doc) return;
       const trimmed = name.trim();
@@ -928,20 +933,20 @@ export function useStore(): StoreResult {
         setOpError('Der Dateiname darf nicht leer sein.');
         return;
       }
-      if (trimmed === doc.name && category === doc.category) return;
+      if (trimmed === doc.name && location === doc.location && category === doc.category) return;
       const snapshot = documents;
-      setDocuments(prev => prev.map(d => d.id === id ? { ...d, name: trimmed, category } : d));
+      setDocuments(prev => prev.map(d => d.id === id ? { ...d, name: trimmed, location, category } : d));
       void (async () => {
         try {
           // .select() zurücklesen: ohne UPDATE-RLS-Policy liefert Supabase keinen
           // Fehler, sondern 0 geänderte Zeilen — das wäre ein Silent Failure.
           const { data, error: err } = await supabase.from('documents')
-            .update({ name: trimmed, category })
+            .update({ name: trimmed, location, category })
             .eq('id', id)
             .select('id');
           if (err) {
             setDocuments(snapshot);
-            setOpError(`Dokument konnte nicht umbenannt werden: ${err.message}`);
+            setOpError(`Dokument konnte nicht gespeichert werden: ${err.message}`);
             return;
           }
           if (!data || data.length === 0) {

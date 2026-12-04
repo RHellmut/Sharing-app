@@ -72,7 +72,7 @@ Immer `npm run build` vor dem Commit ausführen — TypeScript-Fehler dürfen ni
 | `vertraege` | Verträge |
 | `visited_countries` | Bereiste Länder (Weltkarte) |
 | `calendar_events` | Kalendertermine |
-| `documents` | Dokument-Metadaten; Dateien im Bucket `documents` |
+| `documents` | Dokument-Metadaten: Ort `location` (stuttgart/fatschenbrunn) + Unterkategorie `category` (vertraege/zaehlerstaende/sonstiges); Dateien im Bucket `documents` |
 | `push_subscriptions` | Web-Push-Abos der Geräte |
 | `sent_push_notifications` | Bereits verschickte Push-Nachrichten |
 

@@ -93,10 +93,16 @@ export interface CalendarEvent {
   createdAt: string;
 }
 
+export type DocumentLocation = 'stuttgart' | 'fatschenbrunn';
+export type DocumentCategory = 'vertraege' | 'zaehlerstaende' | 'sonstiges';
+
 export interface StoredDocument {
   id: string;
   name: string;
-  category: 'vertraege' | 'fatschenbrunn' | 'sonstiges';
+  /** Ort: Stuttgart oder Fatschenbrunn */
+  location: DocumentLocation;
+  /** Unterkategorie innerhalb des Orts */
+  category: DocumentCategory;
   mimeType: string;
   sizeBytes: number;
   storagePath: string;

@@ -1,14 +1,14 @@
 import React, { useState, useEffect, lazy, Suspense } from 'react';
 import { FolderOpen, FilePlus, Download, Trash2, FileText, FileImage, File, X, Eye, Pencil } from 'lucide-react';
-import { StoredDocument } from '../types';
+import { StoredDocument, DocumentLocation, DocumentCategory } from '../types';
 
 // pdf.js ist groß — nur laden, wenn wirklich ein PDF geöffnet wird
 const PdfViewer = lazy(() => import('./PdfViewer').then(m => ({ default: m.PdfViewer })));
 
 interface Props {
   documents: StoredDocument[];
-  onAdd: (name: string, category: StoredDocument['category'], file: File) => Promise<void>;
-  onUpdate: (id: string, name: string, category: StoredDocument['category']) => void;
+  onAdd: (name: string, location: DocumentLocation, category: DocumentCategory, file: File) => Promise<void>;
+  onUpdate: (id: string, name: string, location: DocumentLocation, category: DocumentCategory) => void;
   onDelete: (id: string) => void;
   onGetBlob: (storagePath: string) => Promise<Blob | null>;
 }
@@ -25,13 +25,53 @@ function FileIcon({ mimeType, size = 20 }: { mimeType: string; size?: number }) 
   return <File size={size} className="text-gray-400" />;
 }
 
-// Reihenfolge bestimmt sowohl die Ordner-Reihenfolge als auch die Auswahl
-// im Upload- und Umbenennen-Dialog
-const DOC_CATEGORIES: { id: StoredDocument['category']; label: string }[] = [
-  { id: 'vertraege', label: 'Verträge' },
-  { id: 'sonstiges', label: 'Sonstige Dateien' },
+// Reihenfolge bestimmt sowohl die Reihenfolge in der Ansicht als auch die
+// Auswahl im Upload- und Bearbeiten-Dialog
+const DOC_LOCATIONS: { id: DocumentLocation; label: string }[] = [
+  { id: 'stuttgart',     label: 'Stuttgart' },
   { id: 'fatschenbrunn', label: 'Fatschenbrunn' },
 ];
+
+const DOC_CATEGORIES: { id: DocumentCategory; label: string }[] = [
+  { id: 'vertraege',      label: 'Verträge' },
+  { id: 'zaehlerstaende', label: 'Zählerstände' },
+  { id: 'sonstiges',      label: 'Sonstige Dateien' },
+];
+
+// Zuletzt angesehener Ort bleibt auf diesem Gerät eingestellt
+const LOCATION_KEY = 'catriver_doc_location';
+function savedLocation(): DocumentLocation {
+  try { return localStorage.getItem(LOCATION_KEY) === 'fatschenbrunn' ? 'fatschenbrunn' : 'stuttgart'; }
+  catch { return 'stuttgart'; }
+}
+
+/** Auswahl-Kacheln für Ort bzw. Kategorie in den Dialogen */
+function ChoiceGrid<T extends string>({ label, options, value, onChange }: {
+  label: string;
+  options: { id: T; label: string }[];
+  value: T;
+  onChange: (v: T) => void;
+}) {
+  return (
+    <div>
+      <label className="block text-xs font-medium text-gray-500 mb-1.5">{label}</label>
+      <div className={`grid gap-2 ${options.length === 2 ? 'grid-cols-2' : 'grid-cols-3'}`}>
+        {options.map(o => (
+          <button
+            key={o.id}
+            type="button"
+            onClick={() => onChange(o.id)}
+            className={`py-2.5 px-1 rounded-xl text-xs font-medium leading-tight transition-all ${
+              value === o.id ? 'bg-slate-700 text-white' : 'bg-gray-100 text-gray-600'
+            }`}
+          >
+            {o.label}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
 
 interface PreviewState {
   url: string;
@@ -42,7 +82,13 @@ export function DocumentsTab({ documents, onAdd, onUpdate, onDelete, onGetBlob }
   const [showUpload, setShowUpload] = useState(false);
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [fileName, setFileName] = useState('');
-  const [category, setCategory] = useState<StoredDocument['category']>('vertraege');
+  const [location, setLocationState] = useState<DocumentLocation>(savedLocation);
+  const setLocation = (l: DocumentLocation) => {
+    setLocationState(l);
+    try { localStorage.setItem(LOCATION_KEY, l); } catch { /* privater Modus */ }
+  };
+  const [uploadLocation, setUploadLocation] = useState<DocumentLocation>(location);
+  const [category, setCategory] = useState<DocumentCategory>('vertraege');
   const [uploading, setUploading] = useState(false);
   const [viewingId, setViewingId] = useState<string | null>(null);
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
@@ -51,7 +97,8 @@ export function DocumentsTab({ documents, onAdd, onUpdate, onDelete, onGetBlob }
   const [pdfFailed, setPdfFailed] = useState(false);
   const [editingDoc, setEditingDoc] = useState<StoredDocument | null>(null);
   const [editName, setEditName] = useState('');
-  const [editCategory, setEditCategory] = useState<StoredDocument['category']>('vertraege');
+  const [editLocation, setEditLocation] = useState<DocumentLocation>('stuttgart');
+  const [editCategory, setEditCategory] = useState<DocumentCategory>('vertraege');
 
   // Object-URLs beim Schließen/Unmount freigeben, um Speicherlecks zu vermeiden
   useEffect(() => {
@@ -65,11 +112,17 @@ export function DocumentsTab({ documents, onAdd, onUpdate, onDelete, onGetBlob }
     setCategory('vertraege');
   }
 
+  function openUpload() {
+    setUploadLocation(location); // Standard: der gerade angezeigte Ort
+    setShowUpload(true);
+  }
+
   async function handleUpload() {
     if (!selectedFile) return;
     setUploading(true);
     try {
-      await onAdd(fileName.trim() || selectedFile.name, category, selectedFile);
+      await onAdd(fileName.trim() || selectedFile.name, uploadLocation, category, selectedFile);
+      setLocation(uploadLocation); // dorthin wechseln, wo die Datei jetzt liegt
       resetUploadForm();
     } finally {
       setUploading(false);
@@ -119,6 +172,7 @@ export function DocumentsTab({ documents, onAdd, onUpdate, onDelete, onGetBlob }
   function openEdit(doc: StoredDocument) {
     setEditingDoc(doc);
     setEditName(doc.name);
+    setEditLocation(doc.location);
     setEditCategory(doc.category);
   }
 
@@ -129,7 +183,7 @@ export function DocumentsTab({ documents, onAdd, onUpdate, onDelete, onGetBlob }
 
   function handleSaveEdit() {
     if (!editingDoc || !editName.trim()) return;
-    onUpdate(editingDoc.id, editName, editCategory);
+    onUpdate(editingDoc.id, editName, editLocation, editCategory);
     closeEdit();
   }
 
@@ -144,7 +198,7 @@ export function DocumentsTab({ documents, onAdd, onUpdate, onDelete, onGetBlob }
       <div className="flex items-center justify-between">
         <h2 className="text-base font-semibold text-gray-800">Dokumentenablage</h2>
         <button
-          onClick={() => setShowUpload(true)}
+          onClick={openUpload}
           className="flex items-center gap-1.5 bg-slate-700 text-white text-sm font-medium px-3 py-2 rounded-xl hover:bg-slate-800 transition-colors"
         >
           <FilePlus size={16} />
@@ -152,8 +206,26 @@ export function DocumentsTab({ documents, onAdd, onUpdate, onDelete, onGetBlob }
         </button>
       </div>
 
+      {/* Ort */}
+      <div className="flex gap-2">
+        {DOC_LOCATIONS.map(l => {
+          const count = documents.filter(d => d.location === l.id).length;
+          return (
+            <button
+              key={l.id}
+              onClick={() => setLocation(l.id)}
+              className={`flex-1 py-2.5 rounded-xl text-sm font-medium transition-all ${
+                location === l.id ? 'bg-slate-700 text-white shadow-sm' : 'bg-gray-100 text-gray-600'
+              }`}
+            >
+              {l.label} <span className="opacity-70">({count})</span>
+            </button>
+          );
+        })}
+      </div>
+
       {DOC_CATEGORIES.map(cat => {
-        const catDocs = documents.filter(d => d.category === cat.id);
+        const catDocs = documents.filter(d => d.location === location && d.category === cat.id);
         return (
           <div key={cat.id} className="bg-white rounded-xl shadow-sm border border-gray-100 overflow-hidden">
             <div className="px-4 py-3 border-b border-gray-50 flex items-center gap-2">
@@ -211,7 +283,7 @@ export function DocumentsTab({ documents, onAdd, onUpdate, onDelete, onGetBlob }
                       <button
                         onClick={() => openEdit(doc)}
                         className="p-2 text-gray-400 hover:text-slate-600 hover:bg-slate-50 rounded-lg transition-colors"
-                        aria-label="Umbenennen"
+                        aria-label="Bearbeiten"
                       >
                         <Pencil size={16} />
                       </button>
@@ -299,7 +371,7 @@ export function DocumentsTab({ documents, onAdd, onUpdate, onDelete, onGetBlob }
         <div className="fixed inset-0 z-50 bg-black/40 flex items-end justify-center">
           <div className="bg-white rounded-t-2xl w-full max-w-md p-5 space-y-4">
             <div className="flex items-center justify-between">
-              <h3 className="font-semibold text-gray-800">Datei umbenennen</h3>
+              <h3 className="font-semibold text-gray-800">Datei bearbeiten</h3>
               <button
                 onClick={closeEdit}
                 className="p-2 rounded-xl hover:bg-gray-100 text-gray-500 transition-colors"
@@ -322,22 +394,8 @@ export function DocumentsTab({ documents, onAdd, onUpdate, onDelete, onGetBlob }
               />
             </div>
 
-            <div>
-              <label className="block text-xs font-medium text-gray-500 mb-1.5">Kategorie</label>
-              <div className="grid grid-cols-3 gap-2">
-                {DOC_CATEGORIES.map(cat => (
-                  <button
-                    key={cat.id}
-                    onClick={() => setEditCategory(cat.id)}
-                    className={`py-2.5 px-1 rounded-xl text-xs font-medium leading-tight transition-all ${
-                      editCategory === cat.id ? 'bg-slate-700 text-white' : 'bg-gray-100 text-gray-600'
-                    }`}
-                  >
-                    {cat.label}
-                  </button>
-                ))}
-              </div>
-            </div>
+            <ChoiceGrid label="Ort" options={DOC_LOCATIONS} value={editLocation} onChange={setEditLocation} />
+            <ChoiceGrid label="Kategorie" options={DOC_CATEGORIES} value={editCategory} onChange={setEditCategory} />
 
             <button
               onClick={handleSaveEdit}
@@ -400,23 +458,8 @@ export function DocumentsTab({ documents, onAdd, onUpdate, onDelete, onGetBlob }
               />
             </div>
 
-            {/* Category */}
-            <div>
-              <label className="block text-xs font-medium text-gray-500 mb-1.5">Kategorie</label>
-              <div className="grid grid-cols-3 gap-2">
-                {DOC_CATEGORIES.map(cat => (
-                  <button
-                    key={cat.id}
-                    onClick={() => setCategory(cat.id)}
-                    className={`py-2.5 px-1 rounded-xl text-xs font-medium leading-tight transition-all ${
-                      category === cat.id ? 'bg-slate-700 text-white' : 'bg-gray-100 text-gray-600'
-                    }`}
-                  >
-                    {cat.label}
-                  </button>
-                ))}
-              </div>
-            </div>
+            <ChoiceGrid label="Ort" options={DOC_LOCATIONS} value={uploadLocation} onChange={setUploadLocation} />
+            <ChoiceGrid label="Kategorie" options={DOC_CATEGORIES} value={category} onChange={setCategory} />
 
             <button
               onClick={handleUpload}

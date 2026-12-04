@@ -181,7 +181,8 @@ create policy "anon_delete_calendar" on public.calendar_events for delete to ano
 create table if not exists public.documents (
   id           uuid        primary key default gen_random_uuid(),
   name         text        not null,
-  category     text        not null check (category in ('vertraege', 'fatschenbrunn', 'sonstiges')),
+  location     text        not null default 'stuttgart' check (location in ('stuttgart', 'fatschenbrunn')),
+  category     text        not null check (category in ('vertraege', 'zaehlerstaende', 'sonstiges', 'fatschenbrunn')),
   mime_type    text        not null default '',
   size_bytes   integer     not null default 0,
   storage_path text        not null,
@@ -364,3 +365,51 @@ end $$;
 -- ============================================================
 
 alter table public.vertraege add column if not exists unbegrenzt boolean not null default false;
+
+-- ============================================================
+-- Migration: Dokumente nach Ort (Stuttgart / Fatschenbrunn) mit den
+-- Unterkategorien Verträge, Zählerstände, Sonstige Dateien
+-- (VOR dem Deploy der App-Version ausführen, die location liest)
+-- ============================================================
+
+alter table public.documents add column if not exists location text not null default 'stuttgart';
+
+do $$ begin
+  if not exists (select 1 from pg_constraint where conname = 'documents_location_check') then
+    alter table public.documents add constraint documents_location_check
+      check (location in ('stuttgart', 'fatschenbrunn'));
+  end if;
+end $$;
+
+-- Kategorie-Check neu: 'zaehlerstaende' dazu. 'fatschenbrunn' bleibt vorerst
+-- erlaubt, weil ältere App-Stände es noch schreiben können; die App liest es
+-- als Ort Fatschenbrunn / Sonstige Dateien.
+do $$
+declare c record;
+begin
+  for c in
+    select con.conname
+    from pg_constraint con
+    join pg_class rel on rel.oid = con.conrelid
+    join pg_namespace nsp on nsp.oid = rel.relnamespace
+    where nsp.nspname = 'public' and rel.relname = 'documents'
+      and con.contype = 'c' and pg_get_constraintdef(con.oid) like '%vertraege%'
+  loop
+    execute format('alter table public.documents drop constraint %I', c.conname);
+  end loop;
+end $$;
+
+alter table public.documents add constraint documents_category_check
+  check (category in ('vertraege', 'zaehlerstaende', 'sonstiges', 'fatschenbrunn'));
+
+-- Bestand umziehen: alte Kategorie "fatschenbrunn" wird zum Ort; Zählerstände
+-- (am Dateinamen erkannt; NFC, weil iOS Umlaute zerlegt speichern kann)
+-- in die neue Unterkategorie
+update public.documents
+   set location = 'fatschenbrunn',
+       category = case when normalize(name, NFC) ilike '%zählerstand%' then 'zaehlerstaende' else 'sonstiges' end
+ where category = 'fatschenbrunn';
+
+update public.documents
+   set category = 'zaehlerstaende'
+ where category = 'sonstiges' and normalize(name, NFC) ilike '%zählerstand%';
