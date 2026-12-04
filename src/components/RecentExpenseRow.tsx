@@ -5,6 +5,7 @@ import { CATEGORIES } from '../constants';
 import { formatCurrency } from '../calculations';
 import { CategoryIcon } from './CategoryIcon';
 import { useReceiptViewer } from './ReceiptViewer';
+import { PendingBadge } from './PendingBadge';
 
 interface Props {
   expense:  Expense;
@@ -34,6 +35,7 @@ export function RecentExpenseRow({ expense: e, settings, onEdit }: Props) {
             <span className={`text-[10px] font-semibold px-1.5 py-0.5 rounded-full ${isP1 ? 'bg-green-100 text-green-700' : 'bg-violet-100 text-violet-700'}`}>
               {pName}
             </span>
+            {e.pending && <PendingBadge />}
           </div>
           {receipt.error && <p className="text-[11px] text-red-500 mt-0.5">{receipt.error}</p>}
         </div>

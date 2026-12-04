@@ -50,6 +50,7 @@ Immer `npm run build` vor dem Commit ausführen — TypeScript-Fehler dürfen ni
 - **Styling:** Tailwind CSS + Lucide React Icons
 - **Backend:** Supabase (PostgreSQL + Realtime WebSocket + REST)
 - **State:** Custom Hook `useStore()` in `src/storage.ts` — optimistische Updates mit Rollback
+- **Neue Ausgaben:** laufen über den Ausgang `src/outbox.ts` (IndexedDB): erst auf dem Gerät sichern, dann senden; Netzfehler/Timeout → bleibt `pending` und wird erneut gesendet (Start, `online`, Sichtbarkeit, 30-s-Poll); nur echte Server-Ablehnung (SQLSTATE) → Rollback + `setOpError`. Optimistische Einträge nie ohne Bestätigung verwerfen.
 - **Deploy:** Vercel Auto-Deploy aus GitHub `main`
 - **PWA:** Service Worker + Web App Manifest, installierbar auf iOS/Android
 

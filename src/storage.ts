@@ -1,4 +1,5 @@
 import { useState, useEffect, useMemo } from 'react';
+import { putPending, getAllPending, deletePending, PendingExpense } from './outbox';
 import { Expense, Settings, Kassensturz, KassensturzPeriodData, ShoppingItem, FixkostenAmounts, VertragsEntry, CalendarEvent, CalendarPerson, StoredDocument, addMonthsIso } from './types';
 import { DEFAULT_SETTINGS } from './constants';
 import { supabase } from './supabaseClient';
@@ -75,9 +76,36 @@ async function uploadReceipt(expenseId: string, blob: Blob): Promise<string> {
   const path = `${expenseId}/${crypto.randomUUID()}.${receiptExtension(blob.type)}`;
   const { error: err } = await supabase.storage
     .from(RECEIPT_BUCKET).upload(path, blob, { contentType: blob.type });
-  if (err) throw new Error(err.message);
+  // HTTP-Status mitgeben: 4xx = Server lehnt ab, ohne Status = Netzwerkproblem
+  if (err) throw Object.assign(new Error(err.message), { status: (err as { status?: number }).status });
   return path;
 }
+
+/* ── Ausgang für neue Ausgaben (siehe outbox.ts) ─────────────────────────── */
+
+class TimeoutError extends Error {}
+
+/** Hängende Requests (Funkloch, eingefrorene PWA) nach ms als Fehler behandeln */
+function withTimeout<T>(p: PromiseLike<T>, ms: number): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const t = setTimeout(() => reject(new TimeoutError(`Zeitüberschreitung nach ${ms / 1000} s`)), ms);
+    Promise.resolve(p).then(v => { clearTimeout(t); resolve(v); }, e => { clearTimeout(t); reject(e); });
+  });
+}
+
+/** Postgres-Fehlercode (SQLSTATE) oder PostgREST-Code: der Server hat abgelehnt */
+const isServerRejection = (code: string | undefined) => Boolean(code && (/^[0-9A-Z]{5}$/.test(code) || code.startsWith('PGRST')));
+const isClientHttpError = (err: unknown) => {
+  const st = (err as { status?: number } | null)?.status;
+  return typeof st === 'number' && st >= 400 && st < 500;
+};
+
+/** Ausgaben, deren Speichern gerade läuft (kein doppeltes Senden) */
+const inFlight = new Set<string>();
+/** Noch nicht bestätigte Ausgaben im Speicher — auch falls die Sicherung auf dem Gerät scheitert */
+const memPending = new Map<string, PendingExpense>();
+/** Während des Speicherns gelöscht: nach der Bestätigung auf dem Server löschen */
+const deletedWhilePending = new Set<string>();
 
 /**
  * Entfernt Beleg-Dateien. Best-effort: Die Tabelle ist die Quelle der Wahrheit —
@@ -229,6 +257,111 @@ export function useStore(): StoreResult {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [opError, setOpError] = useState<string | null>(null);
+
+  /**
+   * Eine noch nicht bestätigte Ausgabe zum Server bringen.
+   * - Netzwerkproblem / Zeitüberschreitung: bleibt auf dem Gerät und in der Liste
+   *   ("wird gespeichert"), nächster Versuch beim Start, bei Verbindung, beim
+   *   Zurückkehren in die App und alle 30 s.
+   * - Server lehnt ab: Rollback + setOpError wie überall (erneut senden hilft nicht).
+   * - Beleg vom Server abgelehnt: Ausgabe trotzdem speichern, ohne Beleg, mit Hinweis.
+   * Idempotent: feste id; "doppelter Schlüssel" heißt, ein früherer Versuch kam an.
+   */
+  async function syncPendingExpense(start: PendingExpense, firstAttempt: boolean): Promise<void> {
+    const id = start.expense.id;
+    if (inFlight.has(id)) return;
+    inFlight.add(id);
+    let entry = start;
+    const keepForRetry = (why: string) => {
+      console.warn('[sync] Ausgabe bleibt auf dem Gerät, neuer Versuch folgt:', why);
+      setExpenses(prev => prev.map(x => x.id === id ? { ...x, pending: true } : x));
+      if (firstAttempt) {
+        setOpError('Keine stabile Verbindung: Die Ausgabe ist auf dem Gerät gesichert und wird automatisch übertragen, sobald es klappt. Bitte die App dafür noch einmal öffnen, falls sie geschlossen wird.');
+      }
+    };
+    try {
+      const e = entry.expense;
+      let receiptPath: string | null =
+        entry.receiptPath && entry.receiptFor === e.receiptImage ? entry.receiptPath : null;
+      let receiptDropped = false;
+
+      if (e.receiptImage && !receiptPath) {
+        try {
+          receiptPath = await withTimeout(uploadReceipt(id, dataUrlToBlob(e.receiptImage)), 90_000);
+          // Pfad merken: ein späterer Versuch lädt den Beleg nicht noch einmal hoch
+          entry = { ...entry, receiptPath, receiptFor: e.receiptImage };
+          memPending.set(id, entry);
+          await putPending(entry).catch(() => { /* Speicher reicht trotzdem */ });
+        } catch (err: unknown) {
+          if (!isClientHttpError(err)) {
+            keepForRetry(`Beleg-Upload: ${err instanceof Error ? err.message : String(err)}`);
+            return;
+          }
+          receiptDropped = true;
+          console.warn('[sync] Beleg abgelehnt, speichere ohne Beleg:', err);
+        }
+      }
+
+      let insertErr: { code?: string; message: string } | null;
+      try {
+        const res = await withTimeout(supabase.from('expenses').insert({
+          id,
+          description:   e.description,
+          amount:        e.amount,
+          category_id:   e.categoryId,
+          paid_by:       e.paidBy,
+          split_ratio:   e.splitRatio,
+          date:          e.date,
+          receipt_path:  receiptPath,
+          notes:         e.notes ?? null,
+          created_at:    e.createdAt,
+        }), 30_000);
+        insertErr = res.error;
+      } catch (err: unknown) {
+        keepForRetry(`Speichern: ${err instanceof Error ? err.message : String(err)}`);
+        return;
+      }
+
+      if (insertErr && insertErr.code !== '23505') {
+        if (!isServerRejection(insertErr.code)) {
+          keepForRetry(`Speichern: ${insertErr.message}`);
+          return;
+        }
+        // Server lehnt ab — Rollback wie bei allen Schreibvorgängen
+        memPending.delete(id);
+        await deletePending(id);
+        setExpenses(prev => prev.filter(x => x.id !== id));
+        setOpError(`Eintrag „${e.description}" konnte nicht gespeichert werden: ${insertErr.message}`);
+        await removeReceiptFiles([receiptPath]);
+        return;
+      }
+
+      // Bestätigt: vom Gerät entfernen
+      memPending.delete(id);
+      await deletePending(id);
+      setExpenses(prev => prev.map(x => x.id === id
+        ? {
+            ...x,
+            pending: undefined,
+            receiptPath: receiptPath ?? undefined,
+            hasReceipt: Boolean(receiptPath),
+            receiptImage: receiptDropped ? undefined : x.receiptImage,
+          }
+        : x));
+      if (receiptDropped) {
+        setOpError(`Der Beleg zu „${e.description}" wurde vom Server abgelehnt — die Ausgabe ist ohne Beleg gespeichert.`);
+      }
+      if (deletedWhilePending.has(id)) {
+        // Während des Speicherns gelöscht: jetzt auch auf dem Server löschen
+        deletedWhilePending.delete(id);
+        const { error: delErr } = await supabase.from('expenses').delete().eq('id', id);
+        if (delErr) setOpError(`Eintrag „${e.description}" konnte nicht gelöscht werden: ${delErr.message}`);
+        else await removeReceiptFiles([receiptPath]);
+      }
+    } finally {
+      inFlight.delete(id);
+    }
+  }
   const [reloadTick, setReloadTick] = useState(0);
 
   const activeExpenses = useMemo(() => {
@@ -278,7 +411,30 @@ export function useStore(): StoreResult {
         if (!mounted) return;
         expensesLoaded = true;
         setError(null);
-        setExpenses(rows);
+        // Noch nicht bestätigte Ausgaben vom Gerät dazunehmen, sonst würde jede
+        // Aktualisierung sie aus der Liste werfen
+        const saved = new Set(rows.map(r => r.id));
+        const pending = new Map<string, PendingExpense>();
+        for (const p of await getAllPending()) pending.set(p.expense.id, p);
+        for (const [id, p] of memPending) pending.set(id, p);
+        if (!mounted) return;
+        const unsaved: Expense[] = [];
+        for (const [id, p] of pending) {
+          if (saved.has(id)) {
+            // Schon auf dem Server (z.B. Antwort ging verloren) — nur aufräumen
+            if (!inFlight.has(id)) { memPending.delete(id); void deletePending(id); }
+          } else if (!deletedWhilePending.has(id)) {
+            unsaved.push({ ...p.expense, pending: true });
+          }
+        }
+        setExpenses(unsaved.length
+          ? [...unsaved, ...rows].sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+          : rows);
+        for (const e of unsaved) {
+          const p = pending.get(e.id)!;
+          memPending.set(e.id, p);
+          void syncPendingExpense(p, false);
+        }
       } catch (err: unknown) {
         if (!mounted) return;
         const msg = err instanceof Error ? err.message : String(err);
@@ -465,48 +621,47 @@ export function useStore(): StoreResult {
     retry: () => { setError(null); setReloadTick(t => t + 1); },
 
     addExpense(expense: Expense) {
-      console.log('[addExpense] START:', expense.description, expense.amount);
-      setExpenses(prev => [expense, ...prev]);
+      const entry: PendingExpense = { expense: { ...expense, pending: undefined } };
+      // Optimistisch anzeigen; als "wird gespeichert" markiert, bis der Server bestätigt
+      setExpenses(prev => [{ ...expense, pending: true }, ...prev]);
+      memPending.set(expense.id, entry);
       void (async () => {
-        let receiptPath: string | null = null;
+        // Erst auf dem Gerät sichern, dann hochladen: so überlebt der Eintrag
+        // auch einen Abbruch (App geschlossen, Funkloch)
         try {
-          if (expense.receiptImage) {
-            try {
-              receiptPath = await uploadReceipt(expense.id, dataUrlToBlob(expense.receiptImage));
-            } catch (err: unknown) {
-              const msg = err instanceof Error ? err.message : String(err);
-              setExpenses(prev => prev.filter(e => e.id !== expense.id));
-              setOpError(`Beleg konnte nicht hochgeladen werden: ${msg}`);
-              return;
-            }
-          }
-          const { error: err } = await supabase.from('expenses').insert({
-            id:            expense.id,
-            description:   expense.description,
-            amount:        expense.amount,
-            category_id:   expense.categoryId,
-            paid_by:       expense.paidBy,
-            split_ratio:   expense.splitRatio,
-            date:          expense.date,
-            receipt_path:  receiptPath,
-            notes:         expense.notes ?? null,
-            created_at:    expense.createdAt,
-          });
-          if (err) {
-            setExpenses(prev => prev.filter(e => e.id !== expense.id));
-            setOpError(`Eintrag konnte nicht gespeichert werden: ${err.message}`);
-            await removeReceiptFiles([receiptPath]);
-          }
+          await putPending(entry);
         } catch (err: unknown) {
           const msg = err instanceof Error ? err.message : String(err);
-          setExpenses(prev => prev.filter(e => e.id !== expense.id));
-          setOpError(`Netzwerkfehler beim Speichern – Internetverbindung prüfen. (${msg})`);
-          await removeReceiptFiles([receiptPath]);
+          console.warn('[addExpense] Sicherung auf dem Gerät fehlgeschlagen:', msg);
         }
+        await syncPendingExpense(entry, true);
       })();
     },
 
     updateExpense(expense: Expense) {
+      const pendingEntry = memPending.get(expense.id);
+      if (pendingEntry) {
+        // Noch nicht auf dem Server: die Sicherung auf dem Gerät aktualisieren,
+        // der nächste Versuch speichert dann gleich die neue Fassung
+        if (inFlight.has(expense.id)) {
+          setOpError('Diese Ausgabe wird gerade gespeichert — bitte gleich noch einmal bearbeiten.');
+          return;
+        }
+        // Beleg unverändert (nicht neu gewählt, aber vorhanden) → alten behalten
+        const receiptImage = expense.receiptImage
+          ?? (expense.hasReceipt ? pendingEntry.expense.receiptImage : undefined);
+        const updated: PendingExpense = {
+          ...pendingEntry,
+          expense: { ...expense, receiptImage, pending: undefined },
+        };
+        memPending.set(expense.id, updated);
+        setExpenses(prev => prev.map(e => e.id === expense.id ? { ...updated.expense, pending: true } : e));
+        void (async () => {
+          await putPending(updated).catch(() => { /* memPending hält es */ });
+          await syncPendingExpense(updated, false);
+        })();
+        return;
+      }
       const snapshot = expenses;
       // Beleg-Zustand aus dem Formular: neu gewählt / entfernt / unverändert.
       // Unverändert heißt: nicht geladen, aber vorhanden — dann nichts anfassen,
@@ -573,6 +728,14 @@ export function useStore(): StoreResult {
     deleteExpense(id: string) {
       const snapshot = expenses;
       setExpenses(prev => prev.filter(e => e.id !== id));
+      if (memPending.has(id)) {
+        // Noch nicht auf dem Server: nur vom Gerät entfernen. Läuft das Speichern
+        // gerade, löscht syncPendingExpense den Eintrag nach der Bestätigung.
+        memPending.delete(id);
+        if (inFlight.has(id)) deletedWhilePending.add(id);
+        void deletePending(id);
+        return;
+      }
       void (async () => {
         try {
           // Gelöschte Zeile zurückgeben lassen: liefert den Beleg-Pfad zum Aufräumen

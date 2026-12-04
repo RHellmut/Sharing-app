@@ -5,6 +5,7 @@ import { CATEGORIES } from '../constants';
 import { formatCurrency } from '../calculations';
 import { CategoryIcon } from './CategoryIcon';
 import { useReceiptViewer } from './ReceiptViewer';
+import { PendingBadge } from './PendingBadge';
 
 interface Props {
   expense:  Expense;
@@ -67,6 +68,7 @@ export function ExpenseItem({ expense, settings, onDelete, onEdit }: Props) {
             <div className="flex-1 min-w-0">
               <p className="font-semibold text-gray-800 truncate">{expense.description}</p>
               <p className="text-xs text-gray-400">{dateStr} · {paidByName}</p>
+              {expense.pending && <div className="mt-1"><PendingBadge /></div>}
             </div>
           </button>
           <div className="flex items-center gap-1 flex-shrink-0">

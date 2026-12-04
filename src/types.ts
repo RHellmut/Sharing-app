@@ -38,6 +38,8 @@ export interface Expense {
   hasReceipt?: boolean;
   notes?: string;
   createdAt: string; // ISO datetime
+  /** Nur lokal: auf dem Gerät gesichert, vom Server noch nicht bestätigt (siehe outbox.ts) */
+  pending?: boolean;
 }
 
 export interface Settings {
