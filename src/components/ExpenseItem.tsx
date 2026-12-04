@@ -1,13 +1,10 @@
-import React, { useState, useEffect, lazy, Suspense } from 'react';
-import { ChevronDown, ChevronUp, Trash2, ImageIcon, FileText, Pencil, X } from 'lucide-react';
+import React, { useState } from 'react';
+import { ChevronDown, ChevronUp, Trash2, ImageIcon, FileText, Pencil } from 'lucide-react';
 import { Expense, Settings } from '../types';
 import { CATEGORIES } from '../constants';
 import { formatCurrency } from '../calculations';
 import { CategoryIcon } from './CategoryIcon';
-import { loadReceipt, LoadedReceipt } from '../storage';
-
-// pdf.js ist groß — nur laden, wenn wirklich ein PDF-Beleg geöffnet wird
-const PdfViewer = lazy(() => import('./PdfViewer').then(m => ({ default: m.PdfViewer })));
+import { useReceiptViewer } from './ReceiptViewer';
 
 interface Props {
   expense:  Expense;
@@ -18,31 +15,12 @@ interface Props {
 
 export function ExpenseItem({ expense, settings, onDelete, onEdit }: Props) {
   const [expanded, setExpanded] = useState(false);
-  const [showReceipt, setShowReceipt] = useState(false);
-  // Belege kommen nicht mehr mit der Liste, sondern erst beim Antippen
-  const [loadedReceipt, setLoadedReceipt] = useState<LoadedReceipt | null>(null);
-  const [receiptLoading, setReceiptLoading] = useState(false);
-  const [receiptError, setReceiptError] = useState<string | null>(null);
-  // Nach dem Schließen verwerfen: so holt das nächste Öffnen eine ggf. geänderte Version
-  useEffect(() => { if (!showReceipt) setLoadedReceipt(null); }, [showReceipt, expense]);
-  // Frisch gewählter, noch nicht gespeicherter Beleg liegt als Data-URL vor
-  const receipt: LoadedReceipt | null = expense.receiptImage
-    ? { url: expense.receiptImage, isPdf: expense.receiptImage.startsWith('data:application/pdf') }
-    : loadedReceipt;
-  const hasReceipt = Boolean(expense.receiptImage || expense.hasReceipt);
-
-  async function openReceipt() {
-    setReceiptError(null);
-    if (receipt) { setShowReceipt(true); return; }
-    setReceiptLoading(true);
-    const { data, error } = await loadReceipt(expense.id);
-    setReceiptLoading(false);
-    if (data) { setLoadedReceipt(data); setShowReceipt(true); }
-    else setReceiptError(error ? `Beleg konnte nicht geladen werden: ${error}` : 'Kein Beleg gefunden.');
-  }
+  const {
+    hasReceipt, isPdf: receiptIsPdf, open: openReceipt,
+    loading: receiptLoading, error: receiptError, viewer: receiptViewer,
+  } = useReceiptViewer(expense);
 
   const cat = CATEGORIES.find(c => c.id === expense.categoryId)!;
-  const receiptIsPdf = receipt?.isPdf;
   const paidByName = expense.paidBy === 'person1' ? settings.person1Name : settings.person2Name;
   const p1Share = expense.amount * expense.splitRatio;
   const p2Share = expense.amount * (1 - expense.splitRatio);
@@ -154,58 +132,7 @@ export function ExpenseItem({ expense, settings, onDelete, onEdit }: Props) {
         )}
       </div>
 
-      {showReceipt && receipt && (
-        receiptIsPdf ? (
-          <div
-            className="fixed inset-0 z-50 bg-black flex flex-col"
-            style={{ paddingBottom: 'env(safe-area-inset-bottom)' }}
-          >
-            <div
-              className="flex items-center justify-between px-4 py-3 bg-white border-b border-gray-100 flex-shrink-0"
-              style={{ paddingTop: 'calc(env(safe-area-inset-top) + 0.75rem)' }}
-            >
-              <span className="font-semibold text-gray-800">Beleg</span>
-              <button
-                type="button"
-                onClick={() => setShowReceipt(false)}
-                className="p-2 rounded-xl hover:bg-gray-100 text-gray-500 transition-colors"
-                aria-label="Schließen"
-              >
-                <X size={20} />
-              </button>
-            </div>
-            <div className="flex-1 min-h-0 w-full bg-black">
-              <Suspense fallback={
-                <div className="flex items-center justify-center h-full">
-                  <div className="w-8 h-8 border-2 border-white/70 border-t-transparent rounded-full animate-spin" />
-                </div>
-              }>
-                <PdfViewer url={receipt.url} />
-              </Suspense>
-            </div>
-          </div>
-        ) : (
-          <div
-            className="fixed inset-0 bg-black/85 z-50 flex items-center justify-center p-4"
-            onClick={() => setShowReceipt(false)}
-          >
-            <button
-              type="button"
-              onClick={() => setShowReceipt(false)}
-              className="absolute right-4 z-10 bg-white/90 text-gray-700 rounded-full p-2 shadow"
-              style={{ top: 'calc(env(safe-area-inset-top) + 0.75rem)' }}
-              aria-label="Schließen"
-            >
-              <X size={20} />
-            </button>
-            <img
-              src={receipt.url}
-              alt="Beleg"
-              className="max-w-full max-h-full rounded-xl shadow-2xl"
-            />
-          </div>
-        )
-      )}
+      {receiptViewer}
     </>
   );
 }
