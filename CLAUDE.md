@@ -51,7 +51,9 @@ Immer `npm run build` vor dem Commit ausführen — TypeScript-Fehler dürfen ni
 - **Backend:** Supabase (PostgreSQL + Realtime WebSocket + REST)
 - **State:** Custom Hook `useStore()` in `src/storage.ts` — optimistische Updates mit Rollback
 - **Neue Ausgaben:** laufen über den Ausgang `src/outbox.ts` (IndexedDB): erst auf dem Gerät sichern, dann senden; Netzfehler/Timeout → bleibt `pending` und wird erneut gesendet (Start, `online`, Sichtbarkeit, 30-s-Poll); nur echte Server-Ablehnung (SQLSTATE) → Rollback + `setOpError`. Optimistische Einträge nie ohne Bestätigung verwerfen.
+- **Schnellstart:** letzter Datenstand liegt in localStorage (`src/dataCache.ts`) und wird sofort angezeigt; Abgleich im Hintergrund (Status im Kopf: `SyncStatus`). Fetch-Funktionen dürfen bei Fehlern den State nicht leeren (`if (!data) return`).
 - **Deploy:** Vercel Auto-Deploy aus GitHub `main`
+- **Updates:** Service Worker wartet beim Start max. 2 s aufs Netz, sonst gespeicherte Startseite; `src/updateCheck.ts` vergleicht `version.json` (Build-Zeit) und lädt direkt nach dem Start automatisch neu, später per Hinweis. Cache-Name in `public/sw.js` und `updateCheck.ts` gleich halten.
 - **PWA:** Service Worker + Web App Manifest, installierbar auf iOS/Android
 
 ## Git-Workflow

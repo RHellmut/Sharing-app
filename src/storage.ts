@@ -1,4 +1,5 @@
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, useRef } from 'react';
+import { readCache, writeCache, CachedData } from './dataCache';
 import { putPending, getAllPending, deletePending, PendingExpense } from './outbox';
 import { Expense, Settings, Kassensturz, KassensturzPeriodData, ShoppingItem, FixkostenAmounts, VertragsEntry, CalendarEvent, CalendarPerson, StoredDocument, addMonthsIso } from './types';
 import { DEFAULT_SETTINGS } from './constants';
@@ -219,6 +220,12 @@ export interface StoreResult {
   clearOpError:         () => void;
   /** Laden nach einem blockierenden Fehler erneut anstoßen */
   retry:                () => void;
+  /** Abgleich mit dem Server läuft gerade */
+  syncing:              boolean;
+  /** Letzter Abgleich gescheitert; angezeigt wird der Stand von lastSync */
+  offline:              boolean;
+  /** ISO-Zeitpunkt des letzten erfolgreichen Abgleichs */
+  lastSync:             string | null;
   addExpense:           (e: Expense) => void;
   updateExpense:        (e: Expense) => void;
   deleteExpense:        (id: string) => void;
@@ -245,17 +252,27 @@ export interface StoreResult {
 }
 
 export function useStore(): StoreResult {
-  const [expenses, setExpenses] = useState<Expense[]>([]);
-  const [kassensturzList, setKassensturzList] = useState<Kassensturz[]>([]);
-  const [shoppingItems, setShoppingItems] = useState<ShoppingItem[]>([]);
-  const [fixkosten, setFixkosten] = useState<Record<string, FixkostenAmounts>>({});
-  const [vertraege, setVertraege] = useState<Record<string, VertragsEntry>>({});
-  const [visitedCountries, setVisitedCountries] = useState<Set<string>>(new Set());
-  const [calendarEvents, setCalendarEvents] = useState<CalendarEvent[]>([]);
-  const [documents, setDocuments] = useState<StoredDocument[]>([]);
-  const [settings, setSettings] = useState<Settings>(DEFAULT_SETTINGS);
-  const [loading, setLoading] = useState(true);
+  // Schnellstart: letzten Datenstand vom Gerät sofort anzeigen (dataCache.ts),
+  // frische Daten kommen im Hintergrund
+  const [cached] = useState<CachedData | null>(readCache);
+  const [expenses, setExpenses] = useState<Expense[]>(cached?.expenses ?? []);
+  const [kassensturzList, setKassensturzList] = useState<Kassensturz[]>(cached?.kassensturz ?? []);
+  const [shoppingItems, setShoppingItems] = useState<ShoppingItem[]>(cached?.shoppingItems ?? []);
+  const [fixkosten, setFixkosten] = useState<Record<string, FixkostenAmounts>>(cached?.fixkosten ?? {});
+  const [vertraege, setVertraege] = useState<Record<string, VertragsEntry>>(cached?.vertraege ?? {});
+  const [visitedCountries, setVisitedCountries] = useState<Set<string>>(() => new Set(cached?.visitedCountries ?? []));
+  const [calendarEvents, setCalendarEvents] = useState<CalendarEvent[]>(cached?.calendarEvents ?? []);
+  const [documents, setDocuments] = useState<StoredDocument[]>(cached?.documents ?? []);
+  const [settings, setSettings] = useState<Settings>(cached?.settings ?? DEFAULT_SETTINGS);
+  const [loading, setLoading] = useState(!cached);
   const [error, setError] = useState<string | null>(null);
+  /** Abgleich mit dem Server läuft (Start, Rückkehr in die App) */
+  const [syncing, setSyncing] = useState(true);
+  /** Letzter Abgleich gescheitert — angezeigt wird der Stand von lastSync */
+  const [offline, setOffline] = useState(false);
+  const [lastSync, setLastSync] = useState<string | null>(cached?.savedAt ?? null);
+  /** Erst nach einem erfolgreichen Laden in dieser Sitzung den Gerätespeicher überschreiben */
+  const serverLoaded = useRef(false);
   const [opError, setOpError] = useState<string | null>(null);
 
   /**
@@ -397,20 +414,39 @@ export function useStore(): StoreResult {
     // die App den letzten Stand — ein abgebrochener Hintergrund-Poll (iOS beim
     // App-Wechsel: "Load failed") darf nicht die ganze Oberfläche ersetzen.
     let expensesLoaded = false;
+    // Liegt schon ein Datenstand vor (Gerätespeicher oder frühere Ladung), blockiert nichts
+    const hasData = Boolean(cached) || serverLoaded.current;
+    if (cached && !serverLoaded.current) {
+      // Noch nicht bestätigte Ausgaben sofort zeigen, auch wenn der Server (noch) fehlt
+      void getAllPending().then(list => {
+        if (!mounted || !list.length) return;
+        for (const p of list) if (!memPending.has(p.expense.id)) memPending.set(p.expense.id, p);
+        setExpenses(prev => {
+          const have = new Set(prev.map(e => e.id));
+          const extra = list.filter(p => !have.has(p.expense.id)).map(p => ({ ...p.expense, pending: true }));
+          return extra.length ? [...extra, ...prev].sort((a, b) => b.createdAt.localeCompare(a.createdAt)) : prev;
+        });
+      });
+    }
 
     const queryExpenses = async () => {
-      const { data, error: err } = await supabase
-        .from('expenses').select(EXPENSE_LIST_COLUMNS).order('created_at', { ascending: false });
+      // Zeitlimit: eine hängende Verbindung soll als "offline" erkennbar werden
+      const { data, error: err } = await withTimeout(supabase
+        .from('expenses').select(EXPENSE_LIST_COLUMNS).order('created_at', { ascending: false }), 20_000);
       if (err) throw new Error(err.message);
       return (data ?? []).map(r => dbToExpense(r as Record<string, unknown>));
     };
 
     const fetchExpenses = async () => {
       try {
-        const rows = expensesLoaded ? await queryExpenses() : await withRetry(queryExpenses);
+        // Mit Datenstand auf dem Gerät nicht lange wiederholen: der 30-s-Abgleich holt es nach
+        const rows = expensesLoaded || hasData ? await queryExpenses() : await withRetry(queryExpenses);
         if (!mounted) return;
         expensesLoaded = true;
+        serverLoaded.current = true;
         setError(null);
+        setOffline(false);
+        setLastSync(new Date().toISOString());
         // Noch nicht bestätigte Ausgaben vom Gerät dazunehmen, sonst würde jede
         // Aktualisierung sie aus der Liste werfen
         const saved = new Set(rows.map(r => r.id));
@@ -438,8 +474,10 @@ export function useStore(): StoreResult {
       } catch (err: unknown) {
         if (!mounted) return;
         const msg = err instanceof Error ? err.message : String(err);
-        if (expensesLoaded) {
+        if (expensesLoaded || hasData) {
+          // Es gibt schon einen Stand (Server oder Gerät): den behalten, nur markieren
           console.warn('[fetchExpenses] Hintergrund-Aktualisierung fehlgeschlagen:', msg);
+          setOffline(true);
         } else {
           setError(msg);
         }
@@ -464,20 +502,20 @@ export function useStore(): StoreResult {
     const fetchKassensturz = async () => {
       const { data } = await supabase
         .from('kassensturz').select('*').order('created_at', { ascending: false });
-      if (!mounted) return;
+      if (!mounted || !data) return; // Fehler/Offline: bisherigen Stand behalten
       setKassensturzList((data ?? []).map(dbToKassensturz));
     };
 
     const fetchShoppingItems = async () => {
       const { data } = await supabase
         .from('shopping_items').select('*').order('created_at', { ascending: true });
-      if (!mounted) return;
+      if (!mounted || !data) return; // Fehler/Offline: bisherigen Stand behalten
       setShoppingItems((data ?? []).map(dbToShoppingItem));
     };
 
     const fetchFixkosten = async () => {
       const { data } = await supabase.from('fixkosten').select('*');
-      if (!mounted) return;
+      if (!mounted || !data) return; // Fehler/Offline: bisherigen Stand behalten
       const map: Record<string, FixkostenAmounts> = {};
       for (const row of data ?? []) {
         map[row.key as string] = {
@@ -490,7 +528,7 @@ export function useStore(): StoreResult {
 
     const fetchVertraege = async () => {
       const { data } = await supabase.from('vertraege').select('*');
-      if (!mounted) return;
+      if (!mounted || !data) return; // Fehler/Offline: bisherigen Stand behalten
       const map: Record<string, VertragsEntry> = {};
       for (const row of data ?? []) {
         map[row.key as string] = {
@@ -518,14 +556,14 @@ export function useStore(): StoreResult {
 
     const fetchVisitedCountries = async () => {
       const { data } = await supabase.from('visited_countries').select('country_code');
-      if (!mounted) return;
+      if (!mounted || !data) return; // Fehler/Offline: bisherigen Stand behalten
       setVisitedCountries(new Set((data ?? []).map(r => r.country_code as string)));
     };
 
     const fetchCalendarEvents = async () => {
       const { data } = await supabase
         .from('calendar_events').select('*').order('date', { ascending: true });
-      if (!mounted) return;
+      if (!mounted || !data) return; // Fehler/Offline: bisherigen Stand behalten
       setCalendarEvents((data ?? []).map(r => ({
         id:             r.id as string,
         title:          r.title as string,
@@ -544,7 +582,7 @@ export function useStore(): StoreResult {
     const fetchDocuments = async () => {
       const { data } = await supabase
         .from('documents').select('*').order('created_at', { ascending: false });
-      if (!mounted) return;
+      if (!mounted || !data) return; // Fehler/Offline: bisherigen Stand behalten
       setDocuments((data ?? []).map(r => ({
         id:          r.id as string,
         name:        r.name as string,
@@ -560,12 +598,15 @@ export function useStore(): StoreResult {
       })));
     };
 
-    setLoading(true);
-    void Promise.all([
-      fetchExpenses(), fetchSettings(), fetchKassensturz(), fetchShoppingItems(),
-      fetchFixkosten(), fetchVertraege(), fetchVisitedCountries(), fetchCalendarEvents(),
-      fetchDocuments(),
-    ]).finally(() => { if (mounted) setLoading(false); });
+    if (!hasData) setLoading(true);
+    setSyncing(true);
+    const core = [fetchExpenses(), fetchSettings()];
+    const rest = [fetchKassensturz(), fetchShoppingItems(), fetchFixkosten(), fetchVertraege(),
+      fetchVisitedCountries(), fetchCalendarEvents(), fetchDocuments()];
+    // Ohne Gerätespeicher: Oberfläche zeigen, sobald Ausgaben und Namen da sind —
+    // der Rest lädt im Hintergrund nach
+    void Promise.allSettled(core).then(() => { if (mounted) setLoading(false); });
+    void Promise.allSettled([...core, ...rest]).then(() => { if (mounted) setSyncing(false); });
 
     const channel = supabase
       .channel('db-changes')
@@ -581,9 +622,9 @@ export function useStore(): StoreResult {
       .subscribe();
 
     const refresh = () => {
-      void fetchExpenses();
-      void fetchKassensturz();
-      void fetchShoppingItems();
+      setSyncing(true);
+      void Promise.allSettled([fetchExpenses(), fetchKassensturz(), fetchShoppingItems()])
+        .then(() => { if (mounted) setSyncing(false); });
     };
     // Im Hintergrund nicht pollen: iOS friert die PWA ein und bricht laufende
     // Requests ab. Stattdessen beim Zurückkehren sofort aktualisieren.
@@ -600,6 +641,19 @@ export function useStore(): StoreResult {
       void supabase.removeChannel(channel);
     };
   }, [reloadTick]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Aktuellen Stand für den nächsten Schnellstart auf dem Gerät merken
+  // (leicht verzögert, damit nicht jede einzelne Änderung schreibt)
+  useEffect(() => {
+    if (!serverLoaded.current || !lastSync) return;
+    const t = setTimeout(() => writeCache({
+      savedAt: lastSync,
+      expenses, settings, kassensturz: kassensturzList, shoppingItems, fixkosten, vertraege,
+      visitedCountries: [...visitedCountries], calendarEvents, documents,
+    }), 500);
+    return () => clearTimeout(t);
+  }, [lastSync, expenses, settings, kassensturzList, shoppingItems, fixkosten, vertraege,
+      visitedCountries, calendarEvents, documents]);
 
   return {
     expenses,
@@ -619,6 +673,9 @@ export function useStore(): StoreResult {
     opError,
     clearOpError: () => setOpError(null),
     retry: () => { setError(null); setReloadTick(t => t + 1); },
+    syncing,
+    offline,
+    lastSync,
 
     addExpense(expense: Expense) {
       const entry: PendingExpense = { expense: { ...expense, pending: undefined } };

@@ -1,4 +1,8 @@
+// Name auch in src/updateCheck.ts verwendet
 const CACHE = 'catriver-cost-v3';
+
+// So lange wartet der Start höchstens aufs Netz, danach startet die gespeicherte Fassung
+const NAV_TIMEOUT_MS = 2000;
 
 // Cache the app shell on install
 self.addEventListener('install', event => {
@@ -25,19 +29,33 @@ self.addEventListener('fetch', event => {
 
   // Always fetch Supabase calls live — never cache them
   if (url.hostname.includes('supabase')) return;
+  // Versionsprüfung immer live (sonst sähe die App nie einen neuen Build)
+  if (url.pathname === '/version.json') return;
 
-  // Navigation requests: network first, fall back to cached root.
-  // On success, refresh the cached shell so installed PWAs stay current.
+  // Navigation: Netz zuerst, damit eine neue Version sofort erscheint — aber
+  // höchstens NAV_TIMEOUT_MS warten, dann die gespeicherte Fassung zeigen.
+  // Die Netzantwort aktualisiert den Speicher trotzdem im Hintergrund; die App
+  // erkennt den neuen Build dann per version.json und lädt neu (updateCheck.ts).
   if (event.request.mode === 'navigate') {
-    event.respondWith(
-      fetch(event.request)
-        .then(response => {
-          const clone = response.clone();
-          caches.open(CACHE).then(cache => cache.put('/', clone));
-          return response;
-        })
-        .catch(() => caches.match('/').then(r => r ?? Response.error()))
-    );
+    const network = fetch(event.request).then(response => {
+      if (response.ok) {
+        const clone = response.clone();
+        event.waitUntil(caches.open(CACHE).then(cache => cache.put('/', clone)));
+      }
+      return response;
+    });
+    event.respondWith((async () => {
+      const cached = await caches.match('/');
+      if (!cached) return network;                      // erster Start: kein Fallback
+      const timeout = new Promise(resolve => setTimeout(() => resolve(null), NAV_TIMEOUT_MS));
+      try {
+        const winner = await Promise.race([network, timeout]);
+        return winner ?? cached;
+      } catch {
+        return cached;                                  // offline
+      }
+    })());
+    event.waitUntil(network.catch(() => undefined));
     return;
   }
 

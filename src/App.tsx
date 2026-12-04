@@ -1,4 +1,5 @@
-import React, { useState, lazy, Suspense } from 'react';
+import React, { useState, useEffect, lazy, Suspense } from 'react';
+import { startUpdateCheck } from './updateCheck';
 import { LayoutDashboard, Plus, List, Settings as SettingsIcon, Archive, ShoppingCart, Landmark, Globe, CalendarDays, FolderOpen } from 'lucide-react';
 import { useStore } from './storage';
 import { BalanceCard } from './components/BalanceCard';
@@ -19,6 +20,7 @@ import { expensesThisMonth, totalExpenses, formatCurrency } from './calculations
 import { CategoryIcon } from './components/CategoryIcon';
 import { CategoryBreakdown } from './components/CategoryBreakdown';
 import { RecentExpenseRow } from './components/RecentExpenseRow';
+import { SyncStatus } from './components/SyncStatus';
 
 type Tab = 'overview' | 'add' | 'history' | 'shopping' | 'fixkosten' | 'calendar' | 'dokumente';
 
@@ -28,6 +30,9 @@ export default function App() {
   const [showArchive, setShowArchive] = useState(false);
   const [showWorldTravel, setShowWorldTravel] = useState(false);
   const [editingExpense, setEditingExpense] = useState<import('./types').Expense | null>(null);
+  // Neuer Build online, aber der Nutzer ist schon dabei: Hinweis statt automatisch neu laden
+  const [updateReload, setUpdateReload] = useState<(() => void) | null>(null);
+  useEffect(() => startUpdateCheck(reload => setUpdateReload(() => reload)), []);
 
   const {
     expenses,
@@ -39,6 +44,9 @@ export default function App() {
     loading,
     error,
     retry,
+    syncing,
+    offline,
+    lastSync,
     opError,
     clearOpError,
     addExpense,
@@ -132,7 +140,8 @@ export default function App() {
               style={{ paddingTop: 'calc(env(safe-area-inset-top) + 1rem)' }}>
         <div className="flex-shrink-0">
           <h1 className="text-lg font-bold text-gray-800">Catriver Cost</h1>
-          <p className="text-xs text-gray-400">{settings.person1Name} &amp; {settings.person2Name}</p>
+          <SyncStatus syncing={syncing} offline={offline} lastSync={lastSync}
+            fallback={<>{settings.person1Name} &amp; {settings.person2Name}</>} />
         </div>
         <button
           onClick={() => setShowWorldTravel(true)}
@@ -156,6 +165,15 @@ export default function App() {
       </header>
 
       {/* ── Fehler-Banner (Speicherfehler) ── */}
+      {updateReload && (
+        <button
+          onClick={updateReload}
+          className="w-full bg-sky-50 border-b border-sky-200 px-4 py-2.5 text-xs text-sky-800 font-medium text-left"
+        >
+          Neue Version verfügbar — <span className="underline">jetzt neu laden</span>
+        </button>
+      )}
+
       {opError && (
         <div className="bg-red-50 border-b border-red-200 px-4 py-3 flex items-start gap-3">
           <span className="text-red-500 text-lg leading-none flex-shrink-0">⚠️</span>
