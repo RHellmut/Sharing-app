@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { FolderOpen, FilePlus, Download, Trash2, X, Eye, Pencil } from 'lucide-react';
 import { StoredDocument, DocumentLocation, DocumentCategory } from '../types';
 import { useDocumentViewer, FileIcon, formatBytes } from './DocumentViewer';
+import { CardHeader, cardShade } from './CardHeader';
 
 interface Props {
   documents: StoredDocument[];
@@ -157,15 +158,15 @@ export function DocumentsTab({ documents, onAdd, onUpdate, onDelete, onGetBlob }
         })}
       </div>
 
-      {DOC_CATEGORIES.map(cat => {
+      {DOC_CATEGORIES.map((cat, i) => {
         const catDocs = documents.filter(d => d.location === location && d.category === cat.id);
         return (
           <div key={cat.id} className="bg-white rounded-xl shadow-sm border border-gray-100 overflow-hidden">
-            <div className="px-4 py-3 border-b border-gray-50 flex items-center gap-2">
-              <FolderOpen size={16} className="text-amber-500" />
-              <h3 className="text-sm font-semibold text-gray-700">{cat.label}</h3>
-              <span className="ml-auto text-xs text-gray-400">{catDocs.length}</span>
-            </div>
+            <CardHeader color={cardShade(i, DOC_CATEGORIES.length)}>
+              <FolderOpen size={16} className="text-white/90" />
+              <h3 className="text-sm font-semibold">{cat.label}</h3>
+              <span className="ml-auto text-xs text-white/75">{catDocs.length}</span>
+            </CardHeader>
             {catDocs.length === 0 ? (
               <div className="px-4 py-6 text-center text-xs text-gray-400">
                 Keine Dateien

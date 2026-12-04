@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { Home, Tv, Zap, Wifi, FileText, Plus } from 'lucide-react';
-import { ContractCard, contractShade } from './ContractCard';
+import { ContractCard } from './ContractCard';
+import { CardHeader, cardShade } from './CardHeader';
 import { FixkostenAmounts, VertragsEntry, Settings, StoredDocument } from '../types';
 import { formatCurrency } from '../calculations';
 
@@ -146,19 +147,19 @@ export function FixkostenTab({ fixkosten, vertraege, settings, onUpdate, onUpdat
         <>
           <p className="text-xs text-gray-400">Monatliche Fixkosten — immer 50 / 50 aufgeteilt</p>
 
-          {COST_ITEMS.map(({ key, label, Icon }) => {
+          {COST_ITEMS.map(({ key, label, Icon }, i) => {
             const row = rows.find(r => r.key === key)!;
             return (
               <div key={key} className="bg-white rounded-xl shadow-sm border border-gray-100 overflow-hidden">
-                <div className="flex items-center gap-2 px-4 py-3 border-b border-gray-50">
-                  <Icon size={15} className="text-slate-500 flex-shrink-0" />
-                  <span className="font-medium text-gray-700 text-sm">{label}</span>
+                <CardHeader color={cardShade(i, COST_ITEMS.length)}>
+                  <Icon size={15} className="text-white/90 flex-shrink-0" />
+                  <span className="font-semibold text-sm">{label}</span>
                   {row.total > 0 && (
-                    <span className="ml-auto text-xs text-gray-400">
+                    <span className="ml-auto text-xs text-white/75">
                       Gesamt {formatCurrency(row.total)} · je {formatCurrency(row.total / 2)}
                     </span>
                   )}
-                </div>
+                </CardHeader>
                 <div className="grid grid-cols-2 divide-x divide-gray-100">
                   {(['p1', 'p2'] as const).map((p, idx) => {
                     const fieldId = `${key}-${p}`;
@@ -234,13 +235,13 @@ export function FixkostenTab({ fixkosten, vertraege, settings, onUpdate, onUpdat
 
           {CONTRACT_ITEMS.map(({ key, label, Icon }, i) => (
             <ContractCard key={key} contractKey={key} entry={vertraege[key]} Icon={Icon}
-              defaultColor={contractShade(i, shadeCount)}
+              color={cardShade(i, shadeCount)}
               fixedLabel={label} onUpdate={onUpdateVertrag} {...fileProps(key)} />
           ))}
 
           {customContracts.map((v, i) => (
             <ContractCard key={v.key} contractKey={v.key} entry={v} Icon={FileText}
-              defaultColor={contractShade(CONTRACT_ITEMS.length + i, shadeCount)}
+              color={cardShade(CONTRACT_ITEMS.length + i, shadeCount)}
               onUpdate={onUpdateVertrag} onDelete={onDeleteVertrag} {...fileProps(v.key)} />
           ))}
 
