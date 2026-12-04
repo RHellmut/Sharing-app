@@ -115,4 +115,6 @@ export interface StoredDocument {
   sizeBytes: number;
   storagePath: string;
   createdAt: string;
+  /** Gehört zu einem Vertrag (Vertragsunterlagen) statt in die Dokumentenablage */
+  vertragKey?: string;
 }

@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { Home, Tv, Zap, Wifi, FileText, Plus } from 'lucide-react';
 import { ContractCard } from './ContractCard';
-import { FixkostenAmounts, VertragsEntry, Settings } from '../types';
+import { FixkostenAmounts, VertragsEntry, Settings, StoredDocument } from '../types';
 import { formatCurrency } from '../calculations';
 
 /* ── shared constants ─────────────────────────────────── */
@@ -30,6 +30,11 @@ interface Props {
   onUpdateVertrag: (key: string, field: string, value: string | boolean) => void;
   onAddVertrag:    (bezeichnung: string) => void;
   onDeleteVertrag: (key: string) => void;
+  /** Vertragsunterlagen: Dokumente mit vertragKey */
+  contractFiles:   StoredDocument[];
+  onUploadContractFile: (key: string, file: File) => Promise<void>;
+  onDeleteContractFile: (id: string) => void;
+  onGetBlob:       (storagePath: string) => Promise<Blob | null>;
 }
 
 /* ── helpers ──────────────────────────────────────────── */
@@ -62,7 +67,15 @@ function parseAmount(raw: string): number {
 
 /* ── component ────────────────────────────────────────── */
 
-export function FixkostenTab({ fixkosten, vertraege, settings, onUpdate, onUpdateVertrag, onAddVertrag, onDeleteVertrag }: Props) {
+export function FixkostenTab({ fixkosten, vertraege, settings, onUpdate, onUpdateVertrag, onAddVertrag, onDeleteVertrag,
+  contractFiles, onUploadContractFile, onDeleteContractFile, onGetBlob }: Props) {
+  const fileProps = (key: string) => ({
+    files: contractFiles.filter(d => d.vertragKey === key)
+      .sort((a, b) => a.createdAt.localeCompare(b.createdAt)),
+    onUploadFile: onUploadContractFile,
+    onDeleteFile: onDeleteContractFile,
+    onGetBlob,
+  });
   const [subTab, setSubTab] = useState<'kosten' | 'vertraege'>('kosten');
 
   /* ── Kostenverteilung state ── */
@@ -219,12 +232,12 @@ export function FixkostenTab({ fixkosten, vertraege, settings, onUpdate, onUpdat
 
           {CONTRACT_ITEMS.map(({ key, label, Icon }) => (
             <ContractCard key={key} contractKey={key} entry={vertraege[key]} Icon={Icon}
-              fixedLabel={label} onUpdate={onUpdateVertrag} />
+              fixedLabel={label} onUpdate={onUpdateVertrag} {...fileProps(key)} />
           ))}
 
           {customContracts.map(v => (
             <ContractCard key={v.key} contractKey={v.key} entry={v} Icon={FileText}
-              onUpdate={onUpdateVertrag} onDelete={onDeleteVertrag} />
+              onUpdate={onUpdateVertrag} onDelete={onDeleteVertrag} {...fileProps(v.key)} />
           ))}
 
           {adding ? (

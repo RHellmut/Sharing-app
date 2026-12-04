@@ -209,7 +209,7 @@ export interface StoreResult {
   addCalendarEvent:     (event: CalendarEvent) => void;
   deleteCalendarEvent:  (id: string) => void;
   updateCalendarEvent:  (event: CalendarEvent) => void;
-  addDocument:          (name: string, location: StoredDocument['location'], category: StoredDocument['category'], file: File) => Promise<void>;
+  addDocument:          (name: string, location: StoredDocument['location'], category: StoredDocument['category'], file: File, vertragKey?: string) => Promise<void>;
   updateDocument:       (id: string, name: string, location: StoredDocument['location'], category: StoredDocument['category']) => void;
   deleteDocument:       (id: string) => void;
   getDocumentUrl:       (storagePath: string) => Promise<string | null>;
@@ -394,6 +394,7 @@ export function useStore(): StoreResult {
         sizeBytes:   Number(r.size_bytes),
         storagePath: r.storage_path as string,
         createdAt:   r.created_at as string,
+        vertragKey:  (r.vertrag_key as string | null) ?? undefined,
       })));
     };
 
@@ -819,11 +820,17 @@ export function useStore(): StoreResult {
 
     deleteVertrag(key: string) {
       const snapshot = vertraege;
+      const docSnapshot = documents;
+      // Vertragsunterlagen: die Zeilen löscht die Datenbank mit (on delete cascade),
+      // die Dateien im Bucket räumen wir danach selbst weg
+      const attached = documents.filter(d => d.vertragKey === key);
       setVertraege(prev => {
         const next = { ...prev };
         delete next[key];
         return next;
       });
+      if (attached.length) setDocuments(prev => prev.filter(d => d.vertragKey !== key));
+      const rollback = () => { setVertraege(snapshot); setDocuments(docSnapshot); };
       void (async () => {
         try {
           // .select() zurücklesen: blockiert die RLS-Policy das Löschen (Strom/Internet),
@@ -831,17 +838,25 @@ export function useStore(): StoreResult {
           const { data, error: err } = await supabase.from('vertraege')
             .delete().eq('key', key).select('key');
           if (err) {
-            setVertraege(snapshot);
+            rollback();
             setOpError(`Vertrag konnte nicht gelöscht werden: ${err.message}`);
             return;
           }
           if (!data || data.length === 0) {
-            setVertraege(snapshot);
+            rollback();
             setOpError('Vertrag konnte nicht gelöscht werden (keine Berechtigung).');
+            return;
+          }
+          if (attached.length) {
+            // Vertrag ist weg; scheitert nur das Aufräumen, bleiben verwaiste Dateien
+            // im Bucket zurück — kein Grund, den Vertrag zurückzuholen
+            const { error: rmErr } = await supabase.storage
+              .from('documents').remove(attached.map(d => d.storagePath));
+            if (rmErr) console.warn('[vertraege] Dateien nicht aufgeräumt:', rmErr.message);
           }
         } catch (err: unknown) {
           const msg = err instanceof Error ? err.message : String(err);
-          setVertraege(snapshot);
+          rollback();
           setOpError(`Netzwerkfehler beim Löschen des Vertrags. (${msg})`);
         }
       })();
@@ -951,7 +966,7 @@ export function useStore(): StoreResult {
       })();
     },
 
-    async addDocument(name: string, location: StoredDocument['location'], category: StoredDocument['category'], file: File) {
+    async addDocument(name: string, location: StoredDocument['location'], category: StoredDocument['category'], file: File, vertragKey?: string) {
       const id = crypto.randomUUID();
       const storagePath = `${id}/${toStorageKey(file.name)}`;
       try {
@@ -969,6 +984,7 @@ export function useStore(): StoreResult {
           sizeBytes: file.size,
           storagePath,
           createdAt: new Date().toISOString(),
+          vertragKey,
         };
 
         const { error: dbErr } = await supabase.from('documents').insert({
@@ -980,6 +996,7 @@ export function useStore(): StoreResult {
           size_bytes:   doc.sizeBytes,
           storage_path: doc.storagePath,
           created_at:   doc.createdAt,
+          ...(vertragKey ? { vertrag_key: vertragKey } : {}),
         });
         if (dbErr) {
           await supabase.storage.from('documents').remove([storagePath]);

@@ -1,7 +1,8 @@
 import React, { useState, useEffect } from 'react';
-import { Trash2 } from 'lucide-react';
+import { Trash2, Paperclip, Download } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
-import { VertragsEntry } from '../types';
+import { VertragsEntry, StoredDocument } from '../types';
+import { useDocumentViewer, FileIcon, formatBytes } from './DocumentViewer';
 
 function formatDate(iso: string | null): string {
   if (!iso) return '';
@@ -22,16 +23,37 @@ interface Props {
   onUpdate:    (key: string, field: string, value: string | boolean) => void;
   /** Nur bei eigenen Verträgen */
   onDelete?:   (key: string) => void;
+  /** Vertragsunterlagen (PDF/Fotos) zu diesem Vertrag */
+  files:        StoredDocument[];
+  onUploadFile: (key: string, file: File) => Promise<void>;
+  onDeleteFile: (id: string) => void;
+  onGetBlob:    (storagePath: string) => Promise<Blob | null>;
 }
 
 /** Eine Vertragskarte: Anbieter, Laufzeit, Kündigung, Notizen. */
-export function ContractCard({ contractKey: key, entry, Icon, fixedLabel, onUpdate, onDelete }: Props) {
+export function ContractCard({ contractKey: key, entry, Icon, fixedLabel, onUpdate, onDelete, files, onUploadFile, onDeleteFile, onGetBlob }: Props) {
   // Texteingaben lokal halten und erst beim Verlassen des Felds speichern
   const [name,          setName]          = useState(entry?.bezeichnung ?? '');
   const [anbieter,      setAnbieter]      = useState(entry?.anbieter ?? '');
   const [neuerAnbieter, setNeuerAnbieter] = useState(entry?.neuerAnbieter ?? '');
   const [notizen,       setNotizen]       = useState(entry?.notizen ?? '');
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [uploading,     setUploading]     = useState(false);
+  const [confirmFileId, setConfirmFileId] = useState<string | null>(null);
+  const viewer = useDocumentViewer(onGetBlob);
+
+  async function handleFiles(list: FileList | null) {
+    if (!list?.length) return;
+    setUploading(true);
+    try {
+      // nacheinander: ein Fehler meldet setOpError, die übrigen Dateien laufen weiter
+      for (const f of Array.from(list)) {
+        try { await onUploadFile(key, f); } catch { /* bereits gemeldet */ }
+      }
+    } finally {
+      setUploading(false);
+    }
+  }
 
   useEffect(() => {
     setName(entry?.bezeichnung ?? '');
@@ -188,6 +210,83 @@ export function ContractCard({ contractKey: key, entry, Icon, fixedLabel, onUpda
           </div>
         )}
 
+        {/* Vertragsunterlagen */}
+        <div>
+          <label className="text-xs text-gray-400 block mb-1.5">Vertragsunterlagen</label>
+          {files.length > 0 && (
+            <div className="border border-gray-100 rounded-xl divide-y divide-gray-50 mb-2">
+              {files.map(doc => (
+                <div key={doc.id} className="flex items-center gap-2 pl-3 pr-1 py-2">
+                  <button
+                    type="button"
+                    onClick={() => viewer.view(doc)}
+                    className="flex items-center gap-2.5 flex-1 min-w-0 text-left"
+                  >
+                    {viewer.viewingId === doc.id
+                      ? <div className="w-[18px] h-[18px] border-2 border-slate-400 border-t-transparent rounded-full animate-spin flex-shrink-0" />
+                      : <span className="flex-shrink-0"><FileIcon mimeType={doc.mimeType} size={18} /></span>}
+                    <span className="min-w-0">
+                      <span className="block text-sm text-gray-800 truncate">{doc.name}</span>
+                      <span className="block text-[11px] text-gray-400">
+                        {formatBytes(doc.sizeBytes)} · {new Date(doc.createdAt).toLocaleDateString('de-DE', { day: 'numeric', month: 'short', year: 'numeric' })}
+                      </span>
+                    </span>
+                  </button>
+                  {confirmFileId === doc.id ? (
+                    <div className="flex items-center gap-1 flex-shrink-0">
+                      <button type="button" onClick={() => setConfirmFileId(null)}
+                        className="px-2 py-1.5 text-xs text-gray-500 rounded-lg">
+                        Abbrechen
+                      </button>
+                      <button type="button" onClick={() => { setConfirmFileId(null); onDeleteFile(doc.id); }}
+                        className="px-2.5 py-1.5 bg-red-500 text-white text-xs font-semibold rounded-lg">
+                        Löschen
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="flex items-center flex-shrink-0">
+                      <button type="button" onClick={() => viewer.download(doc)}
+                        disabled={viewer.downloadingId === doc.id}
+                        className="p-2 text-gray-400 hover:text-slate-600 rounded-lg disabled:opacity-40"
+                        aria-label="Herunterladen">
+                        <Download size={15} />
+                      </button>
+                      <button type="button" onClick={() => setConfirmFileId(doc.id)}
+                        className="p-2 text-gray-300 hover:text-red-500 rounded-lg"
+                        aria-label="Datei löschen">
+                        <Trash2 size={15} />
+                      </button>
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+          <label className={`flex items-center justify-center gap-2 w-full py-2.5 rounded-xl border-2 border-dashed text-sm font-medium transition-colors ${
+            uploading ? 'border-gray-200 text-gray-400' : 'border-gray-200 text-gray-500 hover:border-slate-400 hover:text-slate-600 cursor-pointer'
+          }`}>
+            <input
+              type="file"
+              accept="application/pdf,image/*"
+              multiple
+              disabled={uploading}
+              className="hidden"
+              onChange={e => { void handleFiles(e.target.files); e.target.value = ''; }}
+            />
+            {uploading ? (
+              <>
+                <div className="w-4 h-4 border-2 border-slate-400 border-t-transparent rounded-full animate-spin" />
+                Wird hochgeladen…
+              </>
+            ) : (
+              <>
+                <Paperclip size={15} />
+                PDF oder Foto hinzufügen
+              </>
+            )}
+          </label>
+        </div>
+
         {/* Notizen */}
         <div>
           <label className="text-xs text-gray-400 block mb-1.5">Notizen</label>
@@ -201,6 +300,7 @@ export function ContractCard({ contractKey: key, entry, Icon, fixedLabel, onUpda
           />
         </div>
       </div>
+      {viewer.modal}
     </div>
   );
 }

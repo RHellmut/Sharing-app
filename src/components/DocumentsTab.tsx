@@ -1,9 +1,7 @@
-import React, { useState, useEffect, lazy, Suspense } from 'react';
-import { FolderOpen, FilePlus, Download, Trash2, FileText, FileImage, File, X, Eye, Pencil } from 'lucide-react';
+import React, { useState } from 'react';
+import { FolderOpen, FilePlus, Download, Trash2, X, Eye, Pencil } from 'lucide-react';
 import { StoredDocument, DocumentLocation, DocumentCategory } from '../types';
-
-// pdf.js ist groß — nur laden, wenn wirklich ein PDF geöffnet wird
-const PdfViewer = lazy(() => import('./PdfViewer').then(m => ({ default: m.PdfViewer })));
+import { useDocumentViewer, FileIcon, formatBytes } from './DocumentViewer';
 
 interface Props {
   documents: StoredDocument[];
@@ -11,18 +9,6 @@ interface Props {
   onUpdate: (id: string, name: string, location: DocumentLocation, category: DocumentCategory) => void;
   onDelete: (id: string) => void;
   onGetBlob: (storagePath: string) => Promise<Blob | null>;
-}
-
-function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}
-
-function FileIcon({ mimeType, size = 20 }: { mimeType: string; size?: number }) {
-  if (mimeType.startsWith('image/')) return <FileImage size={size} className="text-blue-500" />;
-  if (mimeType === 'application/pdf') return <FileText size={size} className="text-red-500" />;
-  return <File size={size} className="text-gray-400" />;
 }
 
 // Reihenfolge bestimmt sowohl die Reihenfolge in der Ansicht als auch die
@@ -73,11 +59,6 @@ function ChoiceGrid<T extends string>({ label, options, value, onChange }: {
   );
 }
 
-interface PreviewState {
-  url: string;
-  doc: StoredDocument;
-}
-
 export function DocumentsTab({ documents, onAdd, onUpdate, onDelete, onGetBlob }: Props) {
   const [showUpload, setShowUpload] = useState(false);
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
@@ -90,20 +71,12 @@ export function DocumentsTab({ documents, onAdd, onUpdate, onDelete, onGetBlob }
   const [uploadLocation, setUploadLocation] = useState<DocumentLocation>(location);
   const [category, setCategory] = useState<DocumentCategory>('vertraege');
   const [uploading, setUploading] = useState(false);
-  const [viewingId, setViewingId] = useState<string | null>(null);
-  const [downloadingId, setDownloadingId] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
-  const [preview, setPreview] = useState<PreviewState | null>(null);
-  const [pdfFailed, setPdfFailed] = useState(false);
+  const { view: handleView, download: handleDownload, viewingId, downloadingId, modal: previewModal } = useDocumentViewer(onGetBlob);
   const [editingDoc, setEditingDoc] = useState<StoredDocument | null>(null);
   const [editName, setEditName] = useState('');
   const [editLocation, setEditLocation] = useState<DocumentLocation>('stuttgart');
   const [editCategory, setEditCategory] = useState<DocumentCategory>('vertraege');
-
-  // Object-URLs beim Schließen/Unmount freigeben, um Speicherlecks zu vermeiden
-  useEffect(() => {
-    return () => { if (preview) URL.revokeObjectURL(preview.url); };
-  }, [preview]);
 
   function resetUploadForm() {
     setShowUpload(false);
@@ -127,46 +100,6 @@ export function DocumentsTab({ documents, onAdd, onUpdate, onDelete, onGetBlob }
     } finally {
       setUploading(false);
     }
-  }
-
-  // In-App-Vorschau: Blob laden → Object-URL → Modal (funktioniert auch in iOS-PWA)
-  async function handleView(doc: StoredDocument) {
-    setViewingId(doc.id);
-    try {
-      const blob = await onGetBlob(doc.storagePath);
-      if (!blob) return;
-      const typedBlob = doc.mimeType ? new Blob([blob], { type: doc.mimeType }) : blob;
-      const url = URL.createObjectURL(typedBlob);
-      setPdfFailed(false);
-      setPreview({ url, doc });
-    } finally {
-      setViewingId(null);
-    }
-  }
-
-  // Echter Download über Object-URL-Anchor (kein window.open → nicht von iOS blockiert)
-  async function handleDownload(doc: StoredDocument) {
-    setDownloadingId(doc.id);
-    try {
-      const blob = await onGetBlob(doc.storagePath);
-      if (!blob) return;
-      const typedBlob = doc.mimeType ? new Blob([blob], { type: doc.mimeType }) : blob;
-      const url = URL.createObjectURL(typedBlob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = doc.name || 'dokument';
-      a.rel = 'noopener';
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      setTimeout(() => URL.revokeObjectURL(url), 10_000);
-    } finally {
-      setDownloadingId(null);
-    }
-  }
-
-  function closePreview() {
-    setPreview(null); // useEffect-Cleanup gibt die URL frei
   }
 
   function openEdit(doc: StoredDocument) {
@@ -312,59 +245,7 @@ export function DocumentsTab({ documents, onAdd, onUpdate, onDelete, onGetBlob }
         </div>
       )}
 
-      {/* Vorschau-Modal */}
-      {preview && (
-        <div className="fixed inset-0 z-50 bg-black/80 flex flex-col">
-          <div className="flex items-center justify-between px-4 py-3 flex-shrink-0"
-               style={{ paddingTop: 'calc(env(safe-area-inset-top) + 0.75rem)' }}>
-            <p className="text-white text-sm font-medium truncate pr-3">{preview.doc.name}</p>
-            <div className="flex items-center gap-1 flex-shrink-0">
-              <button
-                onClick={() => handleDownload(preview.doc)}
-                className="p-2 text-white/80 hover:text-white hover:bg-white/10 rounded-lg transition-colors"
-                aria-label="Herunterladen"
-              >
-                <Download size={20} />
-              </button>
-              <button
-                onClick={closePreview}
-                className="p-2 text-white/80 hover:text-white hover:bg-white/10 rounded-lg transition-colors"
-                aria-label="Schließen"
-              >
-                <X size={20} />
-              </button>
-            </div>
-          </div>
-          {/* Der PdfViewer scrollt selbst — sonst würden sich zwei Scroll-Container überlagern */}
-          <div className={
-            preview.doc.mimeType === 'application/pdf' && !pdfFailed
-              ? 'flex-1 min-h-0'
-              : 'flex-1 overflow-auto flex items-center justify-center p-2'
-          }>
-            {preview.doc.mimeType.startsWith('image/') ? (
-              <img src={preview.url} alt={preview.doc.name} className="max-w-full max-h-full object-contain" />
-            ) : preview.doc.mimeType === 'application/pdf' && !pdfFailed ? (
-              <Suspense fallback={
-                <div className="w-8 h-8 border-2 border-white/70 border-t-transparent rounded-full animate-spin" />
-              }>
-                <PdfViewer url={preview.url} onError={() => setPdfFailed(true)} />
-              </Suspense>
-            ) : (
-              <div className="text-center text-white/80 px-6">
-                <File size={52} className="mx-auto mb-4 opacity-60" />
-                <p className="text-sm mb-4">Vorschau für diesen Dateityp nicht möglich.</p>
-                <button
-                  onClick={() => handleDownload(preview.doc)}
-                  className="inline-flex items-center gap-2 bg-white text-slate-800 font-semibold px-4 py-2.5 rounded-xl"
-                >
-                  <Download size={16} />
-                  Herunterladen
-                </button>
-              </div>
-            )}
-          </div>
-        </div>
-      )}
+      {previewModal}
 
       {/* Umbenennen-Modal */}
       {editingDoc && (

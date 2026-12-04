@@ -190,6 +190,8 @@ create table if not exists public.documents (
   size_bytes   integer     not null default 0,
   storage_path text        not null,
   created_at   timestamptz not null default now()
+  -- vertrag_key (Vertragsunterlagen) kommt per Migration weiter unten dazu,
+  -- weil die Spalte auf public.vertraege verweist
 );
 
 alter table public.documents enable row level security;
@@ -437,3 +439,14 @@ do $$ begin
       for delete to anon using (key not in ('strom', 'internet'));
   end if;
 end $$;
+
+-- ============================================================
+-- Migration: Vertragsunterlagen (PDF/Foto direkt am Vertrag)
+-- Dateien liegen wie alle Dokumente im Bucket "documents"; vertrag_key
+-- verknüpft sie mit einem Vertrag. Solche Zeilen zeigt die Dokumentenablage
+-- nicht an. Wird ein Vertrag gelöscht, löscht die Datenbank die Zeilen mit;
+-- die Dateien im Bucket entfernt die App.
+-- ============================================================
+alter table public.documents
+  add column if not exists vertrag_key text references public.vertraege(key) on delete cascade;
+create index if not exists documents_vertrag_key_idx on public.documents (vertrag_key);

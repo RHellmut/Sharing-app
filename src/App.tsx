@@ -365,6 +365,10 @@ export default function App() {
             onUpdateVertrag={updateVertrag}
             onAddVertrag={addVertrag}
             onDeleteVertrag={deleteVertrag}
+            contractFiles={documents.filter(d => d.vertragKey)}
+            onUploadContractFile={(key, file) => addDocument(file.name, 'stuttgart', 'vertraege', file, key)}
+            onDeleteContractFile={deleteDocument}
+            onGetBlob={getDocumentBlob}
           />
         )}
 
@@ -382,7 +386,7 @@ export default function App() {
         {/* ── Dokumente ── */}
         {tab === 'dokumente' && (
           <DocumentsTab
-            documents={documents}
+            documents={documents.filter(d => !d.vertragKey)}
             onAdd={addDocument}
             onUpdate={updateDocument}
             onDelete={deleteDocument}

@@ -72,7 +72,7 @@ Immer `npm run build` vor dem Commit ausführen — TypeScript-Fehler dürfen ni
 | `vertraege` | Verträge: feste Keys `strom`/`internet` plus eigene (UUID-Key, `bezeichnung`); nur Dokumentation, Kostenverteilung liegt in `fixkosten` |
 | `visited_countries` | Bereiste Länder (Weltkarte) |
 | `calendar_events` | Kalendertermine |
-| `documents` | Dokument-Metadaten: Ort `location` (stuttgart/fatschenbrunn) + Unterkategorie `category` (vertraege/zaehlerstaende/sonstiges); Dateien im Bucket `documents` |
+| `documents` | Dokument-Metadaten: Ort `location` (stuttgart/fatschenbrunn) + Unterkategorie `category` (vertraege/zaehlerstaende/sonstiges); Dateien im Bucket `documents`. Mit `vertrag_key` gesetzt = Vertragsunterlage (nur am Vertrag sichtbar, nicht in der Ablage) |
 | `push_subscriptions` | Web-Push-Abos der Geräte |
 | `sent_push_notifications` | Bereits verschickte Push-Nachrichten |
 
