@@ -7,8 +7,12 @@ export type CategoryId =
   | 'denns'
   | 'edeka'
   | 'rewe'
+  | 'lidl'
+  | 'penny'
   | 'dm'
+  | 'rossmann'
   | 'toogoodtogo'
+  | 'restaurant'
   | 'sonstiges'
   | 'urlaub'
   | 'ausgleich';
