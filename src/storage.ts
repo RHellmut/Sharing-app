@@ -354,6 +354,7 @@ export function useStore(): StoreResult {
           verlaengerungAb:        (row.verlaengerung_ab        as string | null) ?? null,
           // numeric kommt von PostgREST als Zahl oder String
           preisMonat:             row.preis_monat === null || row.preis_monat === undefined ? null : Number(row.preis_monat),
+          farbe:                  (row.farbe as string | null) ?? null,
         };
       }
       setVertraege(map);
@@ -760,7 +761,7 @@ export function useStore(): StoreResult {
         key, anbieter: '', vertragsbeginn: null, vertragsende: null,
         gekuendigt: false, neuerAnbieter: '', laeuftAb: null, unbegrenzt: false,
         bezeichnung: '', notizen: '', createdAt: new Date().toISOString(),
-        laufzeitMonate: null, kuendigungsfristMonate: null, verlaengerungAb: null, preisMonat: null,
+        laufzeitMonate: null, kuendigungsfristMonate: null, verlaengerungAb: null, preisMonat: null, farbe: null,
       };
       // Textfelder sind in der DB "not null default ''" — leer bleibt leer, nicht null
       const TEXT_FIELDS = ['anbieter', 'neuerAnbieter', 'bezeichnung', 'notizen'];
@@ -800,6 +801,7 @@ export function useStore(): StoreResult {
             kuendigungsfrist_monate: updated.kuendigungsfristMonate,
             verlaengerung_ab:        updated.verlaengerungAb ?? null,
             preis_monat:             updated.preisMonat,
+            farbe:                   updated.farbe,
           });
           if (err) {
             setVertraege(snapshot);
@@ -821,7 +823,7 @@ export function useStore(): StoreResult {
         key: crypto.randomUUID(), anbieter: '', vertragsbeginn: null, vertragsende: null,
         gekuendigt: false, neuerAnbieter: '', laeuftAb: null, unbegrenzt: false,
         bezeichnung: name, notizen: '', createdAt: new Date().toISOString(),
-        laufzeitMonate: null, kuendigungsfristMonate: null, verlaengerungAb: null, preisMonat: null,
+        laufzeitMonate: null, kuendigungsfristMonate: null, verlaengerungAb: null, preisMonat: null, farbe: null,
       };
       setVertraege(prev => ({ ...prev, [entry.key]: entry }));
       void (async () => {

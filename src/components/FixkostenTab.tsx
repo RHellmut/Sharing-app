@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { Home, Tv, Zap, Wifi, FileText, Plus } from 'lucide-react';
-import { ContractCard } from './ContractCard';
+import { ContractCard, contractShade } from './ContractCard';
 import { FixkostenAmounts, VertragsEntry, Settings, StoredDocument } from '../types';
 import { formatCurrency } from '../calculations';
 
@@ -106,6 +106,8 @@ export function FixkostenTab({ fixkosten, vertraege, settings, onUpdate, onUpdat
   const customContracts = Object.values(vertraege)
     .filter(v => !fixedKeys.includes(v.key))
     .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  // Automatische Farbabstufung über alle Verträge in Anzeigereihenfolge
+  const shadeCount = CONTRACT_ITEMS.length + customContracts.length;
   const [adding, setAdding] = useState(false);
   const [newName, setNewName] = useState('');
   const submitNew = () => {
@@ -230,13 +232,15 @@ export function FixkostenTab({ fixkosten, vertraege, settings, onUpdate, onUpdat
             Strom, Internet und eigene Verträge — nur zur Dokumentation, sie zählen nicht zur Kostenverteilung. Für Laufzeit, Kündigung und Unterlagen eine Karte aufklappen.
           </p>
 
-          {CONTRACT_ITEMS.map(({ key, label, Icon }) => (
+          {CONTRACT_ITEMS.map(({ key, label, Icon }, i) => (
             <ContractCard key={key} contractKey={key} entry={vertraege[key]} Icon={Icon}
+              defaultColor={contractShade(i, shadeCount)}
               fixedLabel={label} onUpdate={onUpdateVertrag} {...fileProps(key)} />
           ))}
 
-          {customContracts.map(v => (
+          {customContracts.map((v, i) => (
             <ContractCard key={v.key} contractKey={v.key} entry={v} Icon={FileText}
+              defaultColor={contractShade(CONTRACT_ITEMS.length + i, shadeCount)}
               onUpdate={onUpdateVertrag} onDelete={onDeleteVertrag} {...fileProps(v.key)} />
           ))}
 

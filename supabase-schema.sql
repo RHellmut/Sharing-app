@@ -126,7 +126,8 @@ create table if not exists public.vertraege (
   laufzeit_monate         integer,
   kuendigungsfrist_monate integer,
   verlaengerung_ab        date,
-  preis_monat             numeric(10,2)          -- Preis pro Monat (nur Dokumentation)
+  preis_monat             numeric(10,2),         -- Preis pro Monat (nur Dokumentation)
+  farbe                   text                   -- Kopfzeilenfarbe (#rrggbb); leer = automatische Abstufung
 );
 
 insert into public.vertraege (key) values ('strom'), ('internet')
@@ -481,3 +482,9 @@ end $$;
 -- alle Verträge; die Spalte vertragsart wird von der App nicht mehr genutzt.
 -- ============================================================
 alter table public.vertraege add column if not exists preis_monat numeric(10,2);
+
+-- ============================================================
+-- Migration: Farbe der Vertragskarten
+-- Hex-Farbe der Kopfzeile; leer = automatische Abstufung (Petrol).
+-- ============================================================
+alter table public.vertraege add column if not exists farbe text;

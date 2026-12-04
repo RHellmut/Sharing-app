@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Trash2, Paperclip, Download, ChevronDown, AlertTriangle } from 'lucide-react';
+import { Trash2, Paperclip, Download, ChevronDown, AlertTriangle, Palette, Check } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import { VertragsEntry, StoredDocument, addMonthsIso } from '../types';
 import { useDocumentViewer, FileIcon, formatBytes } from './DocumentViewer';
@@ -13,6 +13,30 @@ function formatDate(iso: string | null): string {
 
 const priceFmt = new Intl.NumberFormat('de-DE', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const formatPrice = (n: number | null | undefined) => (n === null || n === undefined ? '' : priceFmt.format(n));
+
+/**
+ * Wählbare Kopfzeilenfarben — alle dunkel genug für weiße Schrift (Kontrast ≥ 4,5:1).
+ * Ohne eigene Wahl bekommt jeder Vertrag eine Abstufung von Petrol (contractShade).
+ */
+const FARBEN: { hex: string; label: string }[] = [
+  { hex: '#1b657e', label: 'Petrol' },
+  { hex: '#0f766e', label: 'Türkis' },
+  { hex: '#15803d', label: 'Grün' },
+  { hex: '#1e40af', label: 'Blau' },
+  { hex: '#4338ca', label: 'Indigo' },
+  { hex: '#6d28d9', label: 'Violett' },
+  { hex: '#9d174d', label: 'Beere' },
+  { hex: '#be123c', label: 'Rose' },
+  { hex: '#c2410c', label: 'Orange' },
+  { hex: '#a16207', label: 'Senf' },
+  { hex: '#334155', label: 'Schiefer' },
+];
+
+/** Automatische Abstufung: i-ter von n Verträgen, von dunklem zu hellerem Petrol */
+export function contractShade(i: number, n: number): string {
+  const l = n <= 1 ? 28 : 22 + (14 * i) / (n - 1);   // 22 % … 36 % Helligkeit
+  return `hsl(195 65% ${l.toFixed(1)}%)`;
+}
 
 const inputCls = 'w-full border border-gray-200 rounded-xl px-4 py-3 text-base text-gray-800 focus:outline-none focus:ring-2 focus:ring-slate-500';
 const labelCls = 'text-xs text-gray-400 block mb-1.5 truncate';
@@ -76,6 +100,8 @@ interface Props {
   onUpdate:    (key: string, field: string, value: string | boolean | number | null) => void;
   /** Nur bei eigenen Verträgen */
   onDelete?:   (key: string) => void;
+  /** Farbe, wenn keine eigene gewählt ist (Abstufung je Position) */
+  defaultColor: string;
   /** Vertragsunterlagen (PDF/Fotos) zu diesem Vertrag */
   files:        StoredDocument[];
   onUploadFile: (key: string, file: File) => Promise<void>;
@@ -87,7 +113,7 @@ interface Props {
  * Eine Vertragskarte. Oben immer sichtbar: Beginn, Ende, Preis.
  * Aufgeklappt: Anbieter, Laufzeit, Kündigungsfrist, Kündigung, Unterlagen, Notizen.
  */
-export function ContractCard({ contractKey: key, entry, Icon, fixedLabel, onUpdate, onDelete, files, onUploadFile, onDeleteFile, onGetBlob }: Props) {
+export function ContractCard({ contractKey: key, entry, Icon, fixedLabel, onUpdate, onDelete, defaultColor, files, onUploadFile, onDeleteFile, onGetBlob }: Props) {
   // Texteingaben lokal halten und erst beim Verlassen des Felds speichern
   const [name,          setName]          = useState(entry?.bezeichnung ?? '');
   const [anbieter,      setAnbieter]      = useState(entry?.anbieter ?? '');
@@ -98,6 +124,7 @@ export function ContractCard({ contractKey: key, entry, Icon, fixedLabel, onUpda
   const [preis,         setPreis]         = useState(formatPrice(entry?.preisMonat));
   const [expanded,      setExpanded]      = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [pickColor,     setPickColor]     = useState(false);
   const [uploading,     setUploading]     = useState(false);
   const [confirmFileId, setConfirmFileId] = useState<string | null>(null);
   const viewer = useDocumentViewer(onGetBlob);
@@ -126,6 +153,7 @@ export function ContractCard({ contractKey: key, entry, Icon, fixedLabel, onUpda
   }
 
   const gekuendigt = entry?.gekuendigt ?? false;
+  const color = entry?.farbe || defaultColor;
   const saveText = (field: string, value: string, current: string | undefined) => {
     if (value !== (current ?? '')) onUpdate(key, field, value);
   };
@@ -159,10 +187,10 @@ export function ContractCard({ contractKey: key, entry, Icon, fixedLabel, onUpda
 
   return (
     <div className="bg-white rounded-xl shadow-sm border border-gray-100 overflow-hidden">
-      <div className="flex items-center gap-2 px-4 py-3 border-b border-gray-50">
-        <Icon size={15} className="text-slate-500 flex-shrink-0" />
+      <div className="flex items-center gap-2 pl-4 pr-2 py-2.5 text-white" style={{ backgroundColor: color }}>
+        <Icon size={15} className="text-white/90 flex-shrink-0" />
         {fixedLabel ? (
-          <span className="font-medium text-gray-700 text-sm">{fixedLabel}</span>
+          <span className="font-semibold text-sm">{fixedLabel}</span>
         ) : (
           <input
             type="text"
@@ -170,28 +198,69 @@ export function ContractCard({ contractKey: key, entry, Icon, fixedLabel, onUpda
             onChange={e => setName(e.target.value)}
             onBlur={() => { if (name.trim()) saveText('bezeichnung', name.trim(), entry?.bezeichnung); else setName(entry?.bezeichnung ?? ''); }}
             aria-label="Bezeichnung des Vertrags"
-            className="flex-1 min-w-0 font-medium text-gray-700 text-sm bg-transparent focus:outline-none focus:ring-2 focus:ring-slate-400 rounded-md px-1 -mx-1"
+            className="flex-1 min-w-0 font-semibold text-white text-sm bg-transparent focus:outline-none focus:ring-2 focus:ring-white/50 rounded-md px-1 -mx-1"
           />
         )}
         {fixedLabel && entry?.anbieter && (
-          <span className="text-xs text-gray-400 truncate min-w-0">· {entry.anbieter}</span>
+          <span className="text-xs text-white/70 truncate min-w-0">· {entry.anbieter}</span>
         )}
+        {fixedLabel && <span className="flex-1" />}
         {gekuendigt && (
-          <span className={`${fixedLabel ? 'ml-auto' : ''} text-[10px] font-semibold uppercase tracking-wide bg-amber-100 text-amber-700 px-2 py-0.5 rounded-full flex-shrink-0`}>
+          <span className="text-[10px] font-semibold uppercase tracking-wide bg-amber-100 text-amber-800 px-2 py-0.5 rounded-full flex-shrink-0">
             Gekündigt
           </span>
         )}
+        <button
+          type="button"
+          onClick={() => setPickColor(p => !p)}
+          className="p-1.5 text-white/70 hover:text-white hover:bg-white/15 rounded-lg transition-colors flex-shrink-0"
+          aria-label="Farbe wählen"
+          aria-expanded={pickColor}
+        >
+          <Palette size={15} />
+        </button>
         {onDelete && (
           <button
             type="button"
             onClick={() => setConfirmDelete(true)}
-            className="p-1.5 text-gray-300 hover:text-red-500 hover:bg-red-50 rounded-lg transition-colors flex-shrink-0"
+            className="p-1.5 text-white/70 hover:text-white hover:bg-white/15 rounded-lg transition-colors flex-shrink-0"
             aria-label="Vertrag löschen"
           >
             <Trash2 size={15} />
           </button>
         )}
       </div>
+
+      {pickColor && (
+        <div className="px-4 pt-3">
+          <div className="flex flex-wrap gap-2">
+            {/* Automatisch = Abstufung je Position */}
+            <button
+              type="button"
+              onClick={() => { if (entry?.farbe) onUpdate(key, 'farbe', null); setPickColor(false); }}
+              className="h-8 px-2.5 rounded-full border border-gray-200 text-[11px] font-medium text-gray-600 flex items-center gap-1.5"
+              aria-label="Automatische Farbe"
+            >
+              <span className="w-4 h-4 rounded-full" style={{ background: `linear-gradient(135deg, ${contractShade(0, 3)}, ${contractShade(2, 3)})` }} />
+              Auto
+              {!entry?.farbe && <Check size={12} />}
+            </button>
+            {FARBEN.map(f => (
+              <button
+                key={f.hex}
+                type="button"
+                onClick={() => { if (entry?.farbe !== f.hex) onUpdate(key, 'farbe', f.hex); setPickColor(false); }}
+                className="w-8 h-8 rounded-full flex items-center justify-center text-white ring-offset-2 transition-shadow"
+                style={{ backgroundColor: f.hex, boxShadow: entry?.farbe === f.hex ? `0 0 0 2px white, 0 0 0 4px ${f.hex}` : undefined }}
+                aria-label={f.label}
+                title={f.label}
+              >
+                {entry?.farbe === f.hex && <Check size={14} />}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
 
       {confirmDelete && onDelete && (
         <div className="mx-4 mt-3 bg-red-50 border border-red-100 rounded-lg px-3 py-2.5">

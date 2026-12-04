@@ -88,6 +88,8 @@ export interface VertragsEntry {
   verlaengerungAb: string | null;
   /** Preis pro Monat in Euro, nur Dokumentation */
   preisMonat: number | null;
+  /** Kopfzeilenfarbe (#rrggbb); null = automatische Abstufung */
+  farbe: string | null;
 }
 
 /** Datum (YYYY-MM-DD) plus n Monate; am Monatsende auf den letzten Tag gekürzt (31.01. + 1 → 28./29.02.) */
