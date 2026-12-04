@@ -121,7 +121,11 @@ create table if not exists public.vertraege (
   unbegrenzt     boolean not null default false,  -- Vertragsende unbegrenzt (vertragsende dann leer)
   bezeichnung    text    not null default '',     -- Name eigener Verträge (z.B. "Handyvertrag"); leer bei strom/internet
   notizen        text    not null default '',
-  created_at     timestamptz not null default now()
+  created_at     timestamptz not null default now(),
+  vertragsart    text    not null default 'allgemein' check (vertragsart in ('allgemein', 'telefon')),
+  laufzeit_monate         integer,               -- nur Telefonverträge
+  kuendigungsfrist_monate integer,               -- nur Telefonverträge
+  verlaengerung_ab        date                   -- nur Telefonverträge
 );
 
 insert into public.vertraege (key) values ('strom'), ('internet')
@@ -450,3 +454,22 @@ end $$;
 alter table public.documents
   add column if not exists vertrag_key text references public.vertraege(key) on delete cascade;
 create index if not exists documents_vertrag_key_idx on public.documents (vertrag_key);
+
+-- ============================================================
+-- Migration: Vertragsart Telefonvertrag
+-- Telefonverträge haben zusätzlich Laufzeit, Kündigungsfrist und
+-- "Vertragsverlängerung möglich ab". vertragsende ist bei ihnen das Ende
+-- der Mindestlaufzeit; den letzten Kündigungstermin berechnet die App
+-- (Ende der Mindestlaufzeit minus Kündigungsfrist).
+-- ============================================================
+alter table public.vertraege add column if not exists vertragsart             text not null default 'allgemein';
+alter table public.vertraege add column if not exists laufzeit_monate         integer;
+alter table public.vertraege add column if not exists kuendigungsfrist_monate integer;
+alter table public.vertraege add column if not exists verlaengerung_ab        date;
+do $$
+begin
+  if not exists (select 1 from pg_constraint where conname = 'vertraege_vertragsart_check') then
+    alter table public.vertraege add constraint vertraege_vertragsart_check
+      check (vertragsart in ('allgemein', 'telefon'));
+  end if;
+end $$;

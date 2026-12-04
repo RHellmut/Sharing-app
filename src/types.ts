@@ -82,6 +82,22 @@ export interface VertragsEntry {
   bezeichnung: string;
   notizen: string;
   createdAt: string;
+  /** 'telefon': vertragsende = Ende der Mindestlaufzeit, dazu Laufzeit und Kündigungsfrist */
+  vertragsart: Vertragsart;
+  laufzeitMonate: number | null;
+  kuendigungsfristMonate: number | null;
+  verlaengerungAb: string | null;
+}
+
+export type Vertragsart = 'allgemein' | 'telefon';
+
+/** Datum (YYYY-MM-DD) plus n Monate; am Monatsende auf den letzten Tag gekürzt (31.01. + 1 → 28./29.02.) */
+export function addMonthsIso(iso: string, months: number): string {
+  const [y, m, d] = iso.split('-').map(Number);
+  const target = new Date(Date.UTC(y, m - 1 + months, 1));
+  const lastDay = new Date(Date.UTC(target.getUTCFullYear(), target.getUTCMonth() + 1, 0)).getUTCDate();
+  target.setUTCDate(Math.min(d, lastDay));
+  return target.toISOString().slice(0, 10);
 }
 
 /** 'abfall' = grauer Import-Termin (Abfallkalender), nicht im Formular wählbar */
