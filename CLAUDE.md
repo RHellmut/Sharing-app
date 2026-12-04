@@ -69,7 +69,7 @@ Immer `npm run build` vor dem Commit ausführen — TypeScript-Fehler dürfen ni
 | `kassensturz` | Archivierungszeitpunkte |
 | `shopping_items` | Einkaufsliste |
 | `fixkosten` | Fixkosten-Beträge |
-| `vertraege` | Verträge |
+| `vertraege` | Verträge: feste Keys `strom`/`internet` plus eigene (UUID-Key, `bezeichnung`); nur Dokumentation, Kostenverteilung liegt in `fixkosten` |
 | `visited_countries` | Bereiste Länder (Weltkarte) |
 | `calendar_events` | Kalendertermine |
 | `documents` | Dokument-Metadaten: Ort `location` (stuttgart/fatschenbrunn) + Unterkategorie `category` (vertraege/zaehlerstaende/sonstiges); Dateien im Bucket `documents` |

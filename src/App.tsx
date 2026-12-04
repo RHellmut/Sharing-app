@@ -56,6 +56,8 @@ export default function App() {
     updateFixkosten,
     vertraege,
     updateVertrag,
+    addVertrag,
+    deleteVertrag,
     visitedCountries,
     toggleVisitedCountry,
     calendarEvents,
@@ -361,6 +363,8 @@ export default function App() {
             settings={settings}
             onUpdate={updateFixkosten}
             onUpdateVertrag={updateVertrag}
+            onAddVertrag={addVertrag}
+            onDeleteVertrag={deleteVertrag}
           />
         )}
 

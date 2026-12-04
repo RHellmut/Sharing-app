@@ -78,6 +78,10 @@ export interface VertragsEntry {
   laeuftAb: string | null;
   /** Vertragsende unbegrenzt — vertragsende ist dann leer */
   unbegrenzt: boolean;
+  /** Name eigener Verträge (z.B. "Handyvertrag"); leer bei Strom/Internet */
+  bezeichnung: string;
+  notizen: string;
+  createdAt: string;
 }
 
 /** 'abfall' = grauer Import-Termin (Abfallkalender), nicht im Formular wählbar */

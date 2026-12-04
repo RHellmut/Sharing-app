@@ -118,7 +118,10 @@ create table if not exists public.vertraege (
   gekuendigt     boolean not null default false,
   neuer_anbieter text    not null default '',
   laeuft_ab      date,
-  unbegrenzt     boolean not null default false  -- Vertragsende unbegrenzt (vertragsende dann leer)
+  unbegrenzt     boolean not null default false,  -- Vertragsende unbegrenzt (vertragsende dann leer)
+  bezeichnung    text    not null default '',     -- Name eigener Verträge (z.B. "Handyvertrag"); leer bei strom/internet
+  notizen        text    not null default '',
+  created_at     timestamptz not null default now()
 );
 
 insert into public.vertraege (key) values ('strom'), ('internet')
@@ -413,3 +416,24 @@ update public.documents
 update public.documents
    set category = 'zaehlerstaende'
  where category = 'sonstiges' and normalize(name, NFC) ilike '%zählerstand%';
+
+-- ============================================================
+-- Migration: Weitere Verträge (nur zur Dokumentation, nicht in der
+-- Kostenverteilung — die liegt in der Tabelle fixkosten)
+-- (VOR dem Deploy der App-Version ausführen, die die Spalten schreibt)
+-- ============================================================
+
+alter table public.vertraege add column if not exists bezeichnung text not null default '';
+alter table public.vertraege add column if not exists notizen     text not null default '';
+alter table public.vertraege add column if not exists created_at  timestamptz not null default now();
+
+-- Löschen nur für eigene Verträge; Strom und Internet bleiben immer bestehen
+do $$ begin
+  if not exists (
+    select 1 from pg_policies
+    where schemaname='public' and tablename='vertraege' and policyname='anon_delete_vertraege'
+  ) then
+    create policy "anon_delete_vertraege" on public.vertraege
+      for delete to anon using (key not in ('strom', 'internet'));
+  end if;
+end $$;

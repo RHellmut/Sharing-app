@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
-import { Home, Tv, Zap, Wifi } from 'lucide-react';
+import { Home, Tv, Zap, Wifi, FileText, Plus } from 'lucide-react';
+import { ContractCard } from './ContractCard';
 import { FixkostenAmounts, VertragsEntry, Settings } from '../types';
 import { formatCurrency } from '../calculations';
 
@@ -18,7 +19,6 @@ const CONTRACT_ITEMS = [
 ] as const;
 
 type CostKey     = (typeof COST_ITEMS)[number]['key'];
-type ContractKey = (typeof CONTRACT_ITEMS)[number]['key'];
 
 /* ── props ────────────────────────────────────────────── */
 
@@ -28,6 +28,8 @@ interface Props {
   settings:        Settings;
   onUpdate:        (key: string, person: 'person1' | 'person2', amount: number) => void;
   onUpdateVertrag: (key: string, field: string, value: string | boolean) => void;
+  onAddVertrag:    (bezeichnung: string) => void;
+  onDeleteVertrag: (key: string) => void;
 }
 
 /* ── helpers ──────────────────────────────────────────── */
@@ -54,20 +56,13 @@ function formatAmount(raw: string): string {
   return numFmt.format(n) + ' €';
 }
 
-function formatDate(iso: string | null): string {
-  if (!iso) return '';
-  return new Date(iso + 'T12:00:00').toLocaleDateString('de-DE', {
-    day: '2-digit', month: '2-digit', year: 'numeric',
-  });
-}
-
 function parseAmount(raw: string): number {
   return Math.round((parseFloat(raw.replace(',', '.')) || 0) * 100) / 100;
 }
 
 /* ── component ────────────────────────────────────────── */
 
-export function FixkostenTab({ fixkosten, vertraege, settings, onUpdate, onUpdateVertrag }: Props) {
+export function FixkostenTab({ fixkosten, vertraege, settings, onUpdate, onUpdateVertrag, onAddVertrag, onDeleteVertrag }: Props) {
   const [subTab, setSubTab] = useState<'kosten' | 'vertraege'>('kosten');
 
   /* ── Kostenverteilung state ── */
@@ -93,20 +88,19 @@ export function FixkostenTab({ fixkosten, vertraege, settings, onUpdate, onUpdat
   const balance = Math.round((totalP1 - fair) * 100) / 100;
 
   /* ── Verträge state ── */
-  function toAnbieterDraft(v: Record<string, VertragsEntry>): Record<ContractKey, string> {
-    return Object.fromEntries(CONTRACT_ITEMS.map(({ key }) => [key, v[key]?.anbieter ?? ''])) as Record<ContractKey, string>;
-  }
-  function toNeuerAnbieterDraft(v: Record<string, VertragsEntry>): Record<ContractKey, string> {
-    return Object.fromEntries(CONTRACT_ITEMS.map(({ key }) => [key, v[key]?.neuerAnbieter ?? ''])) as Record<ContractKey, string>;
-  }
-
-  const [anbieterDraft,     setAnbieterDraft]     = useState<Record<ContractKey, string>>(() => toAnbieterDraft(vertraege));
-  const [neuerAnbieterDraft, setNeuerAnbieterDraft] = useState<Record<ContractKey, string>>(() => toNeuerAnbieterDraft(vertraege));
-
-  useEffect(() => {
-    setAnbieterDraft(toAnbieterDraft(vertraege));
-    setNeuerAnbieterDraft(toNeuerAnbieterDraft(vertraege));
-  }, [vertraege]);
+  // Eigene Verträge: alles außer Strom/Internet, in Anlegereihenfolge
+  const fixedKeys = CONTRACT_ITEMS.map(c => c.key as string);
+  const customContracts = Object.values(vertraege)
+    .filter(v => !fixedKeys.includes(v.key))
+    .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  const [adding, setAdding] = useState(false);
+  const [newName, setNewName] = useState('');
+  const submitNew = () => {
+    if (!newName.trim()) return;
+    onAddVertrag(newName);
+    setNewName('');
+    setAdding(false);
+  };
 
   /* ── render ── */
   return (
@@ -219,124 +213,52 @@ export function FixkostenTab({ fixkosten, vertraege, settings, onUpdate, onUpdat
       {/* ── Verträge ── */}
       {subTab === 'vertraege' && (
         <>
-          <p className="text-xs text-gray-400">Vertragsdaten für Strom und Internet</p>
+          <p className="text-xs text-gray-400">
+            Strom und Internet sowie eigene Verträge — nur zur Dokumentation, sie zählen nicht zur Kostenverteilung.
+          </p>
 
-          {CONTRACT_ITEMS.map(({ key, label, Icon }) => {
-            const entry = vertraege[key];
-            const gekuendigt = entry?.gekuendigt ?? false;
-            return (
-              <div key={key} className="bg-white rounded-xl shadow-sm border border-gray-100 overflow-hidden">
-                <div className="flex items-center gap-2 px-4 py-3 border-b border-gray-50">
-                  <Icon size={15} className="text-slate-500 flex-shrink-0" />
-                  <span className="font-medium text-gray-700 text-sm">{label}</span>
-                  {gekuendigt && (
-                    <span className="ml-auto text-[10px] font-semibold uppercase tracking-wide bg-amber-100 text-amber-700 px-2 py-0.5 rounded-full">
-                      Gekündigt
-                    </span>
-                  )}
-                </div>
-                <div className="px-4 py-4 space-y-4">
+          {CONTRACT_ITEMS.map(({ key, label, Icon }) => (
+            <ContractCard key={key} contractKey={key} entry={vertraege[key]} Icon={Icon}
+              fixedLabel={label} onUpdate={onUpdateVertrag} />
+          ))}
 
-                  {/* Anbieter */}
-                  <div>
-                    <label className="text-xs text-gray-400 block mb-1.5">Anbieter</label>
-                    <input
-                      type="text"
-                      value={anbieterDraft[key]}
-                      onChange={e => setAnbieterDraft(prev => ({ ...prev, [key]: e.target.value }))}
-                      onBlur={() => onUpdateVertrag(key, 'anbieter', anbieterDraft[key])}
-                      placeholder="z.B. Vattenfall"
-                      className="w-full border border-gray-200 rounded-xl px-4 py-3 text-base text-gray-800 focus:outline-none focus:ring-2 focus:ring-slate-500"
-                    />
-                  </div>
+          {customContracts.map(v => (
+            <ContractCard key={v.key} contractKey={v.key} entry={v} Icon={FileText}
+              onUpdate={onUpdateVertrag} onDelete={onDeleteVertrag} />
+          ))}
 
-                  {/* Dates */}
-                  <div className="grid grid-cols-2 gap-3">
-                    {(['vertragsbeginn', 'vertragsende'] as const).map(field => (
-                      <div key={field}>
-                        <label className="text-xs text-gray-400 block mb-1.5">
-                          {field === 'vertragsbeginn' ? 'Vertragsbeginn' : 'Vertragsende'}
-                        </label>
-                        <div className="relative">
-                          <div className="w-full border border-gray-200 rounded-xl px-3 py-3 bg-white text-gray-800 text-sm pointer-events-none select-none min-h-[46px]">
-                            {field === 'vertragsende' && entry?.unbegrenzt
-                              ? <span className="font-medium text-slate-700">Unbegrenzt</span>
-                              : entry?.[field]
-                                ? formatDate(entry[field])
-                                : <span className="text-gray-400 text-xs">Datum wählen</span>
-                            }
-                          </div>
-                          <input
-                            type="date"
-                            value={entry?.[field] ?? ''}
-                            onChange={e => onUpdateVertrag(key, field, e.target.value)}
-                            className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
-                          />
-                        </div>
-                        {field === 'vertragsende' && (
-                          <label className="flex items-center gap-2 mt-2 cursor-pointer select-none">
-                            <input
-                              type="checkbox"
-                              checked={entry?.unbegrenzt ?? false}
-                              onChange={e => onUpdateVertrag(key, 'unbegrenzt', e.target.checked)}
-                              className="w-4 h-4 accent-slate-700"
-                            />
-                            <span className="text-xs text-gray-600">Unbegrenzt</span>
-                          </label>
-                        )}
-                      </div>
-                    ))}
-                  </div>
-
-                  {/* Kündigung toggle */}
-                  <label className="flex items-center gap-3 cursor-pointer select-none pt-1">
-                    <div
-                      onClick={() => onUpdateVertrag(key, 'gekuendigt', !gekuendigt)}
-                      className={`w-11 h-6 rounded-full relative transition-colors flex-shrink-0 ${gekuendigt ? 'bg-amber-500' : 'bg-gray-200'}`}
-                    >
-                      <div className={`absolute top-0.5 w-5 h-5 rounded-full bg-white shadow transition-transform ${gekuendigt ? 'translate-x-5' : 'translate-x-0.5'}`} />
-                    </div>
-                    <span className="text-sm text-gray-700">Bereits gekündigt</span>
-                  </label>
-
-                  {/* Conditional fields when cancelled */}
-                  {gekuendigt && (
-                    <div className="space-y-4 pt-1 border-t border-gray-100">
-                      <div>
-                        <label className="text-xs text-gray-400 block mb-1.5">Neuer Anbieter</label>
-                        <input
-                          type="text"
-                          value={neuerAnbieterDraft[key]}
-                          onChange={e => setNeuerAnbieterDraft(prev => ({ ...prev, [key]: e.target.value }))}
-                          onBlur={() => onUpdateVertrag(key, 'neuerAnbieter', neuerAnbieterDraft[key])}
-                          placeholder="z.B. E.ON"
-                          className="w-full border border-gray-200 rounded-xl px-4 py-3 text-base text-gray-800 focus:outline-none focus:ring-2 focus:ring-slate-500"
-                        />
-                      </div>
-                      <div>
-                        <label className="text-xs text-gray-400 block mb-1.5">Vertrag läuft ab</label>
-                        <div className="relative">
-                          <div className="w-full border border-gray-200 rounded-xl px-4 py-3 bg-white text-gray-800 text-base pointer-events-none select-none min-h-[50px]">
-                            {entry?.laeuftAb
-                              ? formatDate(entry.laeuftAb)
-                              : <span className="text-gray-400 text-sm">Datum wählen</span>
-                            }
-                          </div>
-                          <input
-                            type="date"
-                            value={entry?.laeuftAb ?? ''}
-                            onChange={e => onUpdateVertrag(key, 'laeuftAb', e.target.value)}
-                            className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
-                          />
-                        </div>
-                      </div>
-                    </div>
-                  )}
-
-                </div>
+          {adding ? (
+            <div className="bg-white rounded-xl shadow-sm border border-gray-100 p-4 space-y-3">
+              <label className="text-xs text-gray-400 block">Bezeichnung</label>
+              <input
+                type="text"
+                value={newName}
+                onChange={e => setNewName(e.target.value)}
+                onKeyDown={e => { if (e.key === 'Enter') submitNew(); }}
+                placeholder="z.B. Handyvertrag René"
+                autoFocus
+                className="w-full border border-gray-200 rounded-xl px-4 py-3 text-base text-gray-800 focus:outline-none focus:ring-2 focus:ring-slate-500"
+              />
+              <div className="flex gap-2">
+                <button onClick={() => { setAdding(false); setNewName(''); }}
+                  className="flex-1 py-2.5 bg-white border border-gray-200 text-gray-600 text-sm font-medium rounded-xl">
+                  Abbrechen
+                </button>
+                <button onClick={submitNew} disabled={!newName.trim()}
+                  className="flex-1 py-2.5 bg-slate-700 text-white text-sm font-semibold rounded-xl disabled:opacity-40">
+                  Anlegen
+                </button>
               </div>
-            );
-          })}
+            </div>
+          ) : (
+            <button
+              onClick={() => setAdding(true)}
+              className="w-full flex items-center justify-center gap-2 py-3 rounded-xl border-2 border-dashed border-gray-200 text-gray-500 hover:border-slate-400 hover:text-slate-600 transition-colors text-sm font-medium"
+            >
+              <Plus size={16} />
+              Weiteren Vertrag hinzufügen
+            </button>
+          )}
         </>
       )}
     </div>

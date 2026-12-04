@@ -203,6 +203,8 @@ export interface StoreResult {
   resetShoppingList:    () => Promise<void>;
   updateFixkosten:      (key: string, person: 'person1' | 'person2', amount: number) => void;
   updateVertrag:        (key: string, field: string, value: string | boolean) => void;
+  addVertrag:           (bezeichnung: string) => void;
+  deleteVertrag:        (key: string) => void;
   toggleVisitedCountry: (code: string) => void;
   addCalendarEvent:     (event: CalendarEvent) => void;
   deleteCalendarEvent:  (id: string) => void;
@@ -344,6 +346,9 @@ export function useStore(): StoreResult {
           neuerAnbieter:   (row.neuer_anbieter as string)         ?? '',
           laeuftAb:        (row.laeuft_ab      as string | null)  ?? null,
           unbegrenzt:      (row.unbegrenzt     as boolean)        ?? false,
+          bezeichnung:     (row.bezeichnung    as string)         ?? '',
+          notizen:         (row.notizen        as string)         ?? '',
+          createdAt:       (row.created_at     as string)         ?? '',
         };
       }
       setVertraege(map);
@@ -748,8 +753,12 @@ export function useStore(): StoreResult {
       const current: VertragsEntry = vertraege[key] ?? {
         key, anbieter: '', vertragsbeginn: null, vertragsende: null,
         gekuendigt: false, neuerAnbieter: '', laeuftAb: null, unbegrenzt: false,
+        bezeichnung: '', notizen: '', createdAt: new Date().toISOString(),
       };
-      const fieldValue = typeof value === 'boolean' ? value : (value || null);
+      // Textfelder sind in der DB "not null default ''" — leer bleibt leer, nicht null
+      const TEXT_FIELDS = ['anbieter', 'neuerAnbieter', 'bezeichnung', 'notizen'];
+      const fieldValue = typeof value === 'boolean' ? value
+        : TEXT_FIELDS.includes(field) ? value : (value || null);
       const updated: VertragsEntry = { ...current, [field]: fieldValue };
       // Unbegrenzt und ein Enddatum schließen sich aus
       if (field === 'unbegrenzt' && value === true) updated.vertragsende = null;
@@ -766,6 +775,8 @@ export function useStore(): StoreResult {
             neuer_anbieter: updated.neuerAnbieter,
             laeuft_ab:      updated.laeuftAb       ?? null,
             unbegrenzt:     updated.unbegrenzt,
+            bezeichnung:    updated.bezeichnung,
+            notizen:        updated.notizen,
           });
           if (err) {
             setVertraege(snapshot);
@@ -775,6 +786,63 @@ export function useStore(): StoreResult {
           const msg = err instanceof Error ? err.message : String(err);
           setVertraege(snapshot);
           setOpError(`Netzwerkfehler beim Speichern des Vertrags. (${msg})`);
+        }
+      })();
+    },
+
+    addVertrag(bezeichnung: string) {
+      const name = bezeichnung.trim();
+      if (!name) return;
+      const snapshot = vertraege;
+      const entry: VertragsEntry = {
+        key: crypto.randomUUID(), anbieter: '', vertragsbeginn: null, vertragsende: null,
+        gekuendigt: false, neuerAnbieter: '', laeuftAb: null, unbegrenzt: false,
+        bezeichnung: name, notizen: '', createdAt: new Date().toISOString(),
+      };
+      setVertraege(prev => ({ ...prev, [entry.key]: entry }));
+      void (async () => {
+        try {
+          const { error: err } = await supabase.from('vertraege').insert({
+            key: entry.key, bezeichnung: entry.bezeichnung, created_at: entry.createdAt,
+          });
+          if (err) {
+            setVertraege(snapshot);
+            setOpError(`Vertrag konnte nicht angelegt werden: ${err.message}`);
+          }
+        } catch (err: unknown) {
+          const msg = err instanceof Error ? err.message : String(err);
+          setVertraege(snapshot);
+          setOpError(`Netzwerkfehler beim Anlegen des Vertrags. (${msg})`);
+        }
+      })();
+    },
+
+    deleteVertrag(key: string) {
+      const snapshot = vertraege;
+      setVertraege(prev => {
+        const next = { ...prev };
+        delete next[key];
+        return next;
+      });
+      void (async () => {
+        try {
+          // .select() zurücklesen: blockiert die RLS-Policy das Löschen (Strom/Internet),
+          // meldet Supabase keinen Fehler, sondern 0 gelöschte Zeilen
+          const { data, error: err } = await supabase.from('vertraege')
+            .delete().eq('key', key).select('key');
+          if (err) {
+            setVertraege(snapshot);
+            setOpError(`Vertrag konnte nicht gelöscht werden: ${err.message}`);
+            return;
+          }
+          if (!data || data.length === 0) {
+            setVertraege(snapshot);
+            setOpError('Vertrag konnte nicht gelöscht werden (keine Berechtigung).');
+          }
+        } catch (err: unknown) {
+          const msg = err instanceof Error ? err.message : String(err);
+          setVertraege(snapshot);
+          setOpError(`Netzwerkfehler beim Löschen des Vertrags. (${msg})`);
         }
       })();
     },
