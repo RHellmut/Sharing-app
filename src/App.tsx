@@ -215,7 +215,7 @@ export default function App() {
             {/* Category breakdown */}
             {activeExpenses.some(e => e.categoryId !== 'ausgleich') && (
               <div className="bg-white rounded-xl p-4 shadow-sm border border-gray-100">
-                <h3 className="text-sm font-semibold text-gray-600 mb-3">Aufschlüsselung nach Kategorie</h3>
+                <h3 className="text-sm font-semibold text-gray-600 mb-3">Ausgaben nach Kategorie</h3>
                 <CategoryBreakdown expenses={activeExpenses.filter(e => e.categoryId !== 'ausgleich')} />
               </div>
             )}
