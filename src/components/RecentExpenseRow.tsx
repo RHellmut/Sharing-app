@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { Pencil, Paperclip } from 'lucide-react';
 import { Expense, Settings } from '../types';
 import { CATEGORIES } from '../constants';
@@ -19,10 +19,23 @@ export function RecentExpenseRow({ expense: e, settings, onEdit }: Props) {
   const isP1  = e.paidBy === 'person1';
   const pName = isP1 ? settings.person1Name : settings.person2Name;
   const receipt = useReceiptViewer(e);
+  // Aufteilung erst nach Antippen zeigen — wie im Verlauf
+  const [expanded, setExpanded] = useState(false);
+  const shares = [
+    { name: settings.person1Name, amount: e.amount * e.splitRatio,       pct: Math.round(e.splitRatio * 100) },
+    { name: settings.person2Name, amount: e.amount * (1 - e.splitRatio), pct: Math.round((1 - e.splitRatio) * 100) },
+  ];
 
   return (
     <>
-      <div className="bg-white rounded-xl p-3 flex items-center gap-3 shadow-sm border border-gray-100">
+      <div className="bg-white rounded-xl shadow-sm border border-gray-100 overflow-hidden">
+      <div className="p-3 flex items-center gap-3">
+        <button
+          type="button"
+          onClick={() => setExpanded(v => !v)}
+          aria-expanded={expanded}
+          className="flex items-center gap-3 flex-1 min-w-0 text-left"
+        >
         <span className={`w-9 h-9 rounded-lg flex items-center justify-center flex-shrink-0 ${cat.bgColor}`}>
           <CategoryIcon cat={cat} imgClassName="w-6 h-6" />
         </span>
@@ -39,6 +52,7 @@ export function RecentExpenseRow({ expense: e, settings, onEdit }: Props) {
           </div>
           {receipt.error && <p className="text-[11px] text-red-500 mt-0.5">{receipt.error}</p>}
         </div>
+        </button>
         <div className="flex items-center gap-1 flex-shrink-0">
           <span className="font-semibold text-gray-800 text-sm">{formatCurrency(e.amount)}</span>
           {receipt.hasReceipt && (
@@ -63,6 +77,19 @@ export function RecentExpenseRow({ expense: e, settings, onEdit }: Props) {
             <Pencil size={14} />
           </button>
         </div>
+      </div>
+      {/* Aufteilung — aufgeklappt, gleiche Darstellung wie im Verlauf */}
+      {expanded && (
+        <div className="px-3 pb-3 pt-3 border-t border-gray-50 flex gap-2">
+          {shares.map(sh => (
+            <div key={sh.name} className="flex-1 bg-gray-50 rounded-lg p-2.5 text-center">
+              <p className="text-xs text-gray-400 mb-0.5">{sh.name}</p>
+              <p className="font-semibold text-sm text-gray-800">{formatCurrency(sh.amount)}</p>
+              <p className="text-xs text-gray-400">{sh.pct}%</p>
+            </div>
+          ))}
+        </div>
+      )}
       </div>
       {receipt.viewer}
     </>
