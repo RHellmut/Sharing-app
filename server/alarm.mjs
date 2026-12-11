@@ -22,10 +22,17 @@
 // Gedächtnis: Tabelle server_alarme (schema.sql). Ein Schlüssel hält
 // zusammen, was zusammengehört: kuma:<monitor_id>, zertifikat:<Monitor>,
 // <quelle>:<titel> beim Server. Die App selbst liest die Tabelle nicht.
+//
+// Push-tag: "server-" plus Schlüssel, damit sich auf dem Gerät nur
+// Meldungen zum selben Alarm ersetzen. Beim Server steht statt des Titels
+// eine Prüfsumme des Titels darin: Der rohe Titel kann Seriennummern und
+// Adressen enthalten, der bereinigte unterscheidet zwei Meldungen nicht mehr.
 
 import { createHash, timingSafeEqual } from "node:crypto";
 
-import { gueltigeAbos, ortszeitVersatz, sendeAnAbos } from "./push.mjs";
+import { gueltigeAbos, ortszeit, sendeAnAbos } from "./push.mjs";
+
+export { ortszeit };
 
 const MINUTE = 60_000;
 const STUNDE = 60 * MINUTE;
@@ -37,7 +44,19 @@ const VERWAIST_MS = 7 * TAG;
 const AUFHEBEN_MS = 90 * TAG;
 export const MAX_ALARM_BYTES = 16 * 1024;
 
-const SCHWEREN = new Set(["info", "notice", "warning", "error", "unknown"]);
+// Je Schwere einer Server-Meldung: Sperrfrist für dieselbe Meldung, Titel
+// des Push, Kalendereintrag ja/nein. Systemmails (unknown, z. B. stündliche
+// cron-Ausgaben) einmal am Tag.
+const SCHWEREN = new Map([
+  ["error", { sperreMs: 10 * MINUTE, push: "🔴 Server-Fehler", termin: true }],
+  ["warning", { sperreMs: 10 * MINUTE, push: "⚠️ Server-Warnung", termin: false }],
+  ["unknown", { sperreMs: TAG, push: "⚠️ Server-Warnung", termin: false }],
+  ["notice", { sperreMs: 10 * MINUTE, push: "ℹ️ Server-Meldung", termin: false }],
+  ["info", { sperreMs: 10 * MINUTE, push: "ℹ️ Server-Meldung", termin: false }],
+]);
+// Zeitangaben weiter weg als das gelten als unbrauchbar (z. B. Millisekunden
+// statt Sekunden): dann gilt "jetzt".
+const ZEIT_SPIELRAUM_MS = 366 * TAG;
 const KUMA_STATUS = new Set([-1, 0, 1, 2, 3]);
 const SERVER_QUELLEN = new Set(["proxmox-ve", "proxmox-backup"]);
 const HINWEIS_KEIN_GERAET = "hinweis:kein-geraet";
@@ -59,12 +78,16 @@ export function tokenStimmt(kopf, tokens) {
 }
 
 const text = (wert) => (typeof wert === "string" ? wert : null);
+const tagFuer = (schluessel) => `server-${schluessel}`;
+const pruefsumme = (wert) => createHash("sha256").update(wert).digest("hex").slice(0, 16);
+const brauchbar = (ms, jetztMs) => (Number.isFinite(ms) && Math.abs(ms - jetztMs) <= ZEIT_SPIELRAUM_MS ? ms : jetztMs);
 const ganzzahl = (wert) => (Number.isInteger(wert) ? wert : null);
 
 /**
  * Prüft den Körper einer Meldung und bringt ihn in eine feste Form, oder null
  * (dann 422). Uptime Kuma: zeit als UTC-Text "YYYY-MM-DD HH:mm:ss.SSS",
- * Proxmox: Unix-Zeit in Sekunden. Ohne brauchbare Zeit gilt "jetzt".
+ * Proxmox: Unix-Zeit in Sekunden. Ohne brauchbare Zeit (fehlt, falsches
+ * Format, mehr als ein Jahr entfernt) gilt "jetzt".
  */
 export function liesMeldung(koerper, jetztMs) {
   if (!koerper || typeof koerper !== "object") return null;
@@ -79,24 +102,25 @@ export function liesMeldung(koerper, jetztMs) {
     const zeit = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}/.test(zeitText) ? Date.parse(zeitText.replace(" ", "T") + "Z") : NaN;
     return {
       art: "kuma",
+      quelle: "uptime-kuma",
       status,
       monitor,
       name: kurz(ohneSteuerzeichen(name), 80),
       wichtig: koerper.wichtig,
-      zeit: Number.isFinite(zeit) ? zeit : jetztMs,
+      zeit: brauchbar(zeit, jetztMs),
       meldung: text(koerper.meldung) ?? "",
     };
   }
   if (SERVER_QUELLEN.has(koerper.quelle)) {
     const titel = text(koerper.titel);
     if (!titel || !titel.trim() || !SCHWEREN.has(koerper.schwere)) return null;
-    const sekunden = typeof koerper.zeit === "number" && Number.isFinite(koerper.zeit) ? koerper.zeit : null;
+    const sekunden = typeof koerper.zeit === "number" ? koerper.zeit : NaN;
     return {
       art: "server",
       quelle: koerper.quelle,
       titel: titel.slice(0, 500),
       schwere: koerper.schwere,
-      zeit: sekunden !== null && sekunden > 0 ? sekunden * 1000 : jetztMs,
+      zeit: brauchbar(sekunden * 1000, jetztMs),
       rechner: text(koerper.rechner) ?? "",
     };
   }
@@ -106,8 +130,14 @@ export function liesMeldung(koerper, jetztMs) {
 // ---------------------------------------------------------------- Texte
 
 function ohneSteuerzeichen(wert) {
-  // eslint-disable-next-line no-control-regex
-  return String(wert).replace(/[\u0000-\u001f\u007f-\u009f]/g, " ").replace(/\s+/g, " ").trim();
+  return String(wert)
+    // Farb- und Steuerfolgen von Terminals (ESC [ … Buchstabe) ganz entfernen
+    // eslint-disable-next-line no-control-regex
+    .replace(/\u001b\[[0-9;?]*[ -/]*[@-~]/g, "")
+    // eslint-disable-next-line no-control-regex
+    .replace(/[\u0000-\u001f\u007f-\u009f]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
 }
 
 function kurz(wert, max) {
@@ -152,12 +182,6 @@ export function dauerText(ms) {
   return rest ? `${tageText} ${rest} Std.` : tageText;
 }
 
-/** Datum "YYYY-MM-DD" und Uhrzeit "HH:MM" in mitteleuropäischer Ortszeit. */
-export function ortszeit(ms) {
-  const ort = new Date(ms + ortszeitVersatz(new Date(ms)) * STUNDE).toISOString();
-  return { datum: ort.slice(0, 10), zeit: ort.slice(11, 16) };
-}
-
 // ---------------------------------------------------------------- Ablauf
 
 /**
@@ -197,7 +221,8 @@ export function erstelleAlarm({ db, konten, senden, ereignisse, jetzt = Date.now
 
   // Merkt sich eine Meldung ohne Verlauf (Server, Zertifikat, Hinweis), wenn
   // sie nicht innerhalb von sperreMs schon einmal kam. true: neu.
-  async function einmalIn(v, schluessel, quelle, titel, sperreMs, jetztMs) {
+  // eintrag: { schluessel, quelle, titel } wie in server_alarme.
+  async function einmalIn(v, { schluessel, quelle, titel }, sperreMs, jetztMs) {
     const letzte = await v.query(
       "select 1 from public.server_alarme where schluessel = $1 and zuletzt > $2::timestamptz limit 1",
       [schluessel, iso(jetztMs - sperreMs)],
@@ -212,24 +237,25 @@ export function erstelleAlarm({ db, konten, senden, ereignisse, jetzt = Date.now
   }
 
   // Schließt einen offenen Ausfall. endeMs null: Ende unbekannt.
+  // Gibt zurück, ob ein Kalendereintrag geändert wurde, und die Dauer als Text.
   async function schliessen(v, alarm, endeMs) {
+    const dauer = endeMs === null ? null : dauerText(endeMs - new Date(alarm.beginn).getTime());
     await v.query(
       "update public.server_alarme set status = 'geschlossen', ende = $2::timestamptz, zuletzt = greatest(zuletzt, coalesce($2::timestamptz, zuletzt)) where id = $1",
       [alarm.id, endeMs === null ? null : iso(endeMs)],
     );
-    if (!alarm.kalender_id) return false;
+    if (!alarm.kalender_id) return { kalender: false, dauer };
     const name = alarm.titel;
     if (endeMs === null) {
       await v.query("update public.calendar_events set title = $2 where id = $1", [alarm.kalender_id, kurz(`✅ ${name}: Ende unbekannt`, 120)]);
     } else {
       const { datum, zeit } = ortszeit(endeMs);
-      const dauer = dauerText(endeMs - new Date(alarm.beginn).getTime());
       await v.query(
         "update public.calendar_events set title = $2, date_end = $3::date, time_end = $4::time where id = $1",
         [alarm.kalender_id, kurz(`✅ ${name}: ${dauer} ausgefallen`, 120), datum, zeit],
       );
     }
-    return true;
+    return { kalender: true, dauer };
   }
 
   // Aufräumen bei jedem Aufruf: verwaiste Ausfälle schließen, alte Einträge löschen.
@@ -242,7 +268,7 @@ export function erstelleAlarm({ db, konten, senden, ereignisse, jetzt = Date.now
     for (const { id, schluessel } of verwaist) {
       kalender = (await gesperrt(schluessel, async (v) => {
         const alarm = (await v.query("select * from public.server_alarme where id = $1 and status = 'offen' and zuletzt < $2::timestamptz for update", [id, iso(jetztMs - VERWAIST_MS)])).rows[0];
-        return alarm ? schliessen(v, alarm, null) : false;
+        return alarm ? (await schliessen(v, alarm, null)).kalender : false;
       })) || kalender;
     }
     await db.query("delete from public.server_alarme where status = 'geschlossen' and zuletzt < $1::timestamptz", [iso(jetztMs - AUFHEBEN_MS)]);
@@ -255,7 +281,7 @@ export function erstelleAlarm({ db, konten, senden, ereignisse, jetzt = Date.now
     if (m.status === -1) return kumaOhneMonitor(m, jetztMs);
     if (m.status === 2 || m.status === 3) return { aktion: "ignoriert" };
     const schluessel = `kuma:${m.monitor}`;
-    const tag = `server-${schluessel}`;
+    const tag = tagFuer(schluessel);
     return gesperrt(schluessel, async (v) => {
       const offen = (await v.query(
         "select * from public.server_alarme where schluessel = $1 and status = 'offen' for update", [schluessel],
@@ -264,11 +290,11 @@ export function erstelleAlarm({ db, konten, senden, ereignisse, jetzt = Date.now
       if (m.status === 1) {
         if (!offen) return { aktion: "ignoriert" };
         const endeMs = Math.max(m.zeit, new Date(offen.beginn).getTime());
-        const kalender = await schliessen(v, offen, endeMs);
+        const { kalender, dauer } = await schliessen(v, offen, endeMs);
         return {
           aktion: "geschlossen",
           kalender,
-          push: { title: `✅ ${m.name} wieder erreichbar`, body: `nach ${dauerText(endeMs - new Date(offen.beginn).getTime())}`, tag },
+          push: { title: `✅ ${m.name} wieder erreichbar`, body: `nach ${dauer}`, tag },
         };
       }
 
@@ -295,7 +321,7 @@ export function erstelleAlarm({ db, konten, senden, ereignisse, jetzt = Date.now
   async function kumaOhneMonitor(m, jetztMs) {
     const meldung = m.meldung;
     if (/ Testing$/.test(meldung.trim())) {
-      return { aktion: "test", push: { title: "Testnachricht von Uptime Kuma", body: "Servermeldungen kommen an.", tag: "server-test" } };
+      return { aktion: "test", push: { title: "Testnachricht von Uptime Kuma", body: "Servermeldungen kommen an.", tag: tagFuer("test") } };
     }
     const zert = /^\[(.+?)\]\[.*?\] .*?certificate .* will expire in (\d+) days?/s.exec(meldung);
     if (zert) {
@@ -304,15 +330,15 @@ export function erstelleAlarm({ db, konten, senden, ereignisse, jetzt = Date.now
       const titel = `⚠️ Zertifikat ${monitor} läuft in ${tage} ${tage === 1 ? "Tag" : "Tagen"} ab`;
       const schluessel = `zertifikat:${monitor}`;
       return gesperrt(schluessel, async (v) => {
-        if (!(await einmalIn(v, schluessel, "uptime-kuma", monitor, TAG, jetztMs))) return { aktion: "ignoriert" };
+        if (!(await einmalIn(v, { schluessel, quelle: "uptime-kuma", titel: monitor }, TAG, jetztMs))) return { aktion: "ignoriert" };
         await termin(v, { titel, ms: jetztMs, mitUhrzeit: false });
-        return { aktion: "push", kalender: true, push: { title: titel, body: "Erneuerung prüfen", tag: `server-${schluessel}` } };
+        return { aktion: "push", kalender: true, push: { title: titel, body: "Erneuerung prüfen", tag: tagFuer(schluessel) } };
       });
     }
     const schluessel = "kuma:meldung";
     return gesperrt(schluessel, async (v) => {
-      if (!(await einmalIn(v, schluessel, "uptime-kuma", "Meldung", TAG, jetztMs))) return { aktion: "ignoriert" };
-      return { aktion: "push", push: { title: "Meldung von Uptime Kuma", body: "Einzelheiten stehen in der Mail.", tag: `server-${schluessel}` } };
+      if (!(await einmalIn(v, { schluessel, quelle: "uptime-kuma", titel: "Meldung" }, TAG, jetztMs))) return { aktion: "ignoriert" };
+      return { aktion: "push", push: { title: "Meldung von Uptime Kuma", body: "Einzelheiten stehen in der Mail.", tag: tagFuer(schluessel) } };
     });
   }
 
@@ -321,17 +347,12 @@ export function erstelleAlarm({ db, konten, senden, ereignisse, jetzt = Date.now
   async function server(m, jetztMs) {
     const schluessel = `${m.quelle}:${m.titel}`;
     const sauber = kurz(bereinigen(m.titel, m.rechner), 150);
-    // Systemmails (unknown, z. B. stündliche cron-Ausgaben) einmal am Tag, sonst alle 10 Minuten.
-    const sperre = m.schwere === "unknown" ? TAG : 10 * MINUTE;
+    const art = SCHWEREN.get(m.schwere);
     return gesperrt(schluessel, async (v) => {
-      if (!(await einmalIn(v, schluessel, m.quelle, m.titel, sperre, jetztMs))) return { aktion: "ignoriert" };
-      const tag = kurz(`server-${m.quelle}:${sauber}`, 100);
-      if (m.schwere === "error") {
-        await termin(v, { titel: kurz(`🔴 Server: ${sauber}`, 80), ms: m.zeit });
-        return { aktion: "push", kalender: true, push: { title: "🔴 Server-Fehler", body: sauber, tag } };
-      }
-      const titel = m.schwere === "warning" || m.schwere === "unknown" ? "⚠️ Server-Warnung" : "ℹ️ Server-Meldung";
-      return { aktion: "push", push: { title: titel, body: sauber, tag } };
+      if (!(await einmalIn(v, { schluessel, quelle: m.quelle, titel: m.titel }, art.sperreMs, jetztMs))) return { aktion: "ignoriert" };
+      if (art.termin) await termin(v, { titel: kurz(`🔴 Server: ${sauber}`, 80), ms: m.zeit });
+      const tag = tagFuer(`${m.quelle}:${pruefsumme(m.titel)}`);
+      return { aktion: "push", kalender: art.termin, push: { title: art.push, body: sauber, tag } };
     });
   }
 
@@ -351,14 +372,14 @@ export function erstelleAlarm({ db, konten, senden, ereignisse, jetzt = Date.now
     }
     const abos = (await gueltigeAbos(db, konten)).filter((abo) => empfaenger.has(abo.konto_id));
     if (abos.length) {
-      await sendeAnAbos(db, senden, abos, { ...nachricht, body: kurz(nachricht.body, 150) });
-      // Abos, die der Push-Dienst als erloschen meldet, sind jetzt gelöscht.
-      const uebrig = await db.query("select 1 from public.push_subscriptions where endpoint = any($1::text[])", [abos.map((a) => a.endpoint)]);
-      if (uebrig.rowCount) return { kalender: false };
+      // Abos, die der Push-Dienst als erloschen meldet, löscht sendeAnAbos.
+      const { erloschen } = await sendeAnAbos(db, senden, abos, { ...nachricht, body: kurz(nachricht.body, 150) });
+      if (erloschen < abos.length) return { kalender: false };
     }
     // Servermeldungen sind eingeschaltet, aber kein Gerät empfängt sie: Hinweis im Kalender, einmal am Tag.
     const hinweis = await gesperrt(HINWEIS_KEIN_GERAET, async (v) => {
-      if (!(await einmalIn(v, HINWEIS_KEIN_GERAET, "app", "Kein Gerät für Servermeldungen", TAG, jetztMs))) return false;
+      const eintrag = { schluessel: HINWEIS_KEIN_GERAET, quelle: "app", titel: "Kein Gerät für Servermeldungen" };
+      if (!(await einmalIn(v, eintrag, TAG, jetztMs))) return false;
       await termin(v, { titel: "⚠️ Server-Push: Gerät neu eintragen", ms: jetztMs, mitUhrzeit: false });
       return true;
     });

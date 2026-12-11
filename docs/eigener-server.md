@@ -131,7 +131,7 @@ Einrichten:
 2. `konto.mjs servermeldungen <name> an` für jedes Konto, das die Meldungen bekommen soll; auf dessen Geräten in der App die Glocke einschalten.
 3. In der Überwachung als Ziel die Adresse der App mit `/api/server-alarm` eintragen, Kopfzeile `Authorization: Bearer <token>`, `Content-Type: application/json`. Die Testnachricht von Uptime Kuma kommt als Push „Testnachricht von Uptime Kuma“.
 
-Der Endpunkt braucht weder Anmeldung noch Cookie, nur den Token. Er antwortet mit `{"ok":true,"aktion":"…"}` (`geoeffnet`, `geschlossen`, `wiederholung`, `ignoriert`, `test`, `push`), sonst 401 (Token falsch), 405, 413 (über 16 KB), 415 (kein JSON), 422 (unbekanntes Format), 503 (kein Token eingerichtet). Ein fehlgeschlagener Push ändert die Antwort nicht.
+Der Endpunkt braucht weder Anmeldung noch Cookie, nur den Token. Er antwortet mit `{"ok":true,"aktion":"…"}` (`geoeffnet`, `geschlossen`, `wiederholung`, `ignoriert`, `test`, `push`), sonst 401 (Token falsch), 405, 413 (über 16 KB), 415 (kein `Content-Type: application/json`), 422 (kaputtes JSON oder unbekanntes Format, auch Kuma-Status 0/1 ohne Monitor), 503 (kein Token eingerichtet). Ein fehlgeschlagener Push ändert die Antwort nicht.
 
 Eingang:
 
@@ -146,20 +146,22 @@ Was daraus wird:
 |---|---|---|
 | Dienst aus (Kuma, `status` 0) | „🔴 <Name> ist nicht erreichbar“, einmal je Ausfall | „🔴 Ausfall: <Name>“ zur Uhrzeit des Ausfalls |
 | Dienst wieder an (`status` 1) | „✅ <Name> wieder erreichbar“, nach <Dauer>; ersetzt die Nachricht zum Ausfall | derselbe Termin wird „✅ <Name>: <Dauer> ausgefallen“, mit Ende |
-| neuer Ausfall ohne Entwarnung dazwischen, oder 7 Tage keine Meldung | wie Ausfall | der alte Termin wird „✅ <Name>: Ende unbekannt“ |
+| neuer Ausfall ohne Entwarnung dazwischen | wie Ausfall | der alte Termin wird „✅ <Name>: Ende unbekannt“, dazu ein neuer Termin |
+| 7 Tage keine Meldung zu einem offenen Ausfall | keiner | der Termin wird „✅ <Name>: Ende unbekannt“ (beim nächsten Aufruf) |
 | Zertifikat läuft ab (Kuma) | „⚠️ Zertifikat <Monitor> läuft in N Tagen ab“, je Monitor einmal in 24 Stunden | ganztägiger Termin mit demselben Titel |
 | Proxmox `error` | „🔴 Server-Fehler“ mit dem Titel der Meldung | „🔴 Server: <Titel>“ |
 | Proxmox `warning`, `unknown`, `info`, `notice` | „⚠️ Server-Warnung“ oder „ℹ️ Server-Meldung“ | keiner |
 
-Dieselbe Proxmox-Meldung kommt höchstens alle 10 Minuten, `unknown` (Systemmails, z. B. stündliche cron-Ausgaben) einmal am Tag. Ausstehend und Wartung (Kuma 2, 3) ignoriert der Server, ebenso Wiederholungen eines laufenden Ausfalls.
+Liegt `zeit` mehr als ein Jahr neben der Uhr des Servers oder fehlt sie, gilt der Eingang (z. B. Millisekunden statt Sekunden). Dieselbe Proxmox-Meldung kommt höchstens alle 10 Minuten, `unknown` (Systemmails, z. B. stündliche cron-Ausgaben) einmal am Tag. Ausstehend und Wartung (Kuma 2, 3) ignoriert der Server, ebenso Wiederholungen eines laufenden Ausfalls.
 
 Pushes gehen nur an Geräte von Konten mit `servermeldungen an`, die nicht gesperrt sind. Kommt dort kein Push an, weil kein Gerät die Glocke eingeschaltet hat oder der Push-Dienst das Abo als erloschen meldet, steht einmal am Tag „⚠️ Server-Push: Gerät neu eintragen“ im Kalender. Die Termine gehören `person1` und lassen sich in der App wie jeder andere Termin ändern oder löschen.
 
 Datensparsam:
 
-- Titel vom Server verlieren vor Push und Kalender Adressen (URL, IPv4, IPv6, MAC), Rechnernamen mit Punkt und Zeichenfolgen ab 8 Zeichen mit Ziffer (Seriennummern, Laufwerks-IDs); an ihrer Stelle steht „…“. Der Name des meldenden Rechners bleibt. Der Text von Kuma-Meldungen ohne Monitor geht nicht in den Push.
+- Titel vom Server verlieren vor Push und Kalender Steuer- und Farbzeichen, Adressen (URL, IPv4, IPv6, MAC), Rechnernamen mit Punkt und Zeichenfolgen ab 8 Zeichen mit Ziffer (Seriennummern, Laufwerks-IDs); an ihrer Stelle steht „…“. Der Name des meldenden Rechners bleibt. Der Text von Kuma-Meldungen ohne Monitor geht nicht in den Push.
 - Die Tabelle `server_alarme` hält nur Schlüssel, Titel und Zeiten (für Ausfalldauer und Sperrfristen). Geschlossene Einträge löscht der Server nach 90 Tagen.
-- Im Protokoll steht nur Quelle und Aktion, nie Token oder Inhalt.
+- Im Protokoll steht nur Quelle und Aktion (`Server-Alarm (proxmox-ve): push`), nie Token oder Inhalt.
+- Der `tag` einer Push-Nachricht ist `server-` plus Schlüssel des Alarms (`server-kuma:7`); beim Server steht statt des Titels eine Prüfsumme darin. So ersetzen sich auf dem Gerät nur Meldungen zum selben Alarm, und keine Seriennummer steht im `tag`.
 
 Token wechseln: neuen Token als `SERVER_ALARM_TOKEN`, den alten als `SERVER_ALARM_TOKEN_ALT`, Container neu starten, Überwachung umstellen, dann `SERVER_ALARM_TOKEN_ALT` entfernen.
 

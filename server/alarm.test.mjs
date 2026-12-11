@@ -82,14 +82,15 @@ describe("Server-Alarm: Zugang", () => {
     assert.equal(u.gesendet.length, 0);
   });
 
-  test("GET 405, zu groß 413, kein JSON 415, unbekanntes Format 422, kaputtes JSON 400", async () => {
+  test("GET 405, zu groß 413, kein JSON 415, unbekanntes Format und kaputtes JSON 422", async () => {
     assert.equal((await u.melden(null, { methode: "GET" })).status, 405);
     assert.equal((await u.melden(null, { roh: JSON.stringify({ ...kuma(), x: "y".repeat(20 * 1024) }) })).status, 413);
     assert.equal((await u.melden(kuma(), { kopf: { "Content-Type": "text/plain" } })).status, 415);
     assert.equal((await u.melden({ name: "x" })).status, 422);
     assert.equal((await u.melden({ quelle: "uptime-kuma", status: 0 })).status, 422);
     assert.equal((await u.melden(proxmox({ schwere: "kritisch" }))).status, 422);
-    assert.equal((await u.melden(null, { roh: "{kaputt" })).status, 400);
+    assert.equal((await u.melden(null, { roh: "{kaputt" })).status, 422);
+    assert.equal((await u.melden(null, { roh: "[1]" })).status, 422);
   });
 
   test("application/json mit charset wird angenommen, ohne Anmeldung und ohne Origin", async () => {
@@ -109,6 +110,7 @@ describe("Server-Alarm: Zugang", () => {
       Object.assign(console, alt);
     }
     const alles = zeilen.join("\n");
+    assert.match(alles, /Server-Alarm \(uptime-kuma\): geoeffnet/, "Quelle und Aktion stehen drin");
     assert.ok(!alles.includes(ALARM_TOKEN), "kein Token");
     assert.ok(!alles.includes("geheimer-dienst") && !alles.includes("timeout"), "kein Inhalt");
   });
@@ -285,6 +287,26 @@ describe("Server-Alarm: Proxmox", () => {
     assert.equal((await u.termine()).length, 2);
   });
 
+  test("tag: gleiche Meldung gleicher tag, Meldungen mit anderer Seriennummer eigener tag, ohne Klartext", async () => {
+    await u.melden(proxmox({ titel: "smartd: Laufwerk S7XXNJ0W111111 meldet Fehler" }));
+    await u.melden(proxmox({ titel: "smartd: Laufwerk S7XXNJ0W222222 meldet Fehler" }));
+    u.uhr.jetzt += 11 * MINUTE;
+    await u.melden(proxmox({ titel: "smartd: Laufwerk S7XXNJ0W111111 meldet Fehler" }));
+    const tags = u.gesendet.map((g) => g.tag);
+    assert.equal(u.gesendet[0].body, u.gesendet[1].body, "der sichtbare Text ist gleich");
+    assert.notEqual(tags[0], tags[1], "verschiedene Alarme ersetzen sich nicht");
+    assert.equal(tags[0], tags[2], "dieselbe Meldung ersetzt sich");
+    assert.match(tags[0], /^server-proxmox-ve:[0-9a-f]{16}$/);
+  });
+
+  test("Zeit in Millisekunden oder weit weg: Termin zur Zeit des Eingangs statt Fehler", async () => {
+    assert.equal((await u.melden(proxmox({ zeit: BEGINN }))).aktion, "push");
+    u.uhr.jetzt += 11 * MINUTE;
+    assert.equal((await u.melden(kuma({ zeit: "1999-01-01 00:00:00.000" }))).aktion, "geoeffnet");
+    const t = await u.termine();
+    assert.deepEqual(t.map((x) => [x.date, x.time_start]), [["2026-12-09", "15:03:00"], ["2026-12-09", "15:14:00"]]);
+  });
+
   test("Systemmail (unknown) stündlich: ein Push in 24 Stunden, kein Termin", async () => {
     const m = proxmox({ schwere: "unknown", titel: "Cron <root@pve1> /usr/local/sbin/backup-ssd-pruefen", typ: "system-mail" });
     for (let i = 0; i < 5; i++) {
@@ -330,10 +352,14 @@ describe("Server-Alarm: Geräte", () => {
       assert.equal(u.gesendet.length, 1);
     } finally {
       await u.s.konten.sperren(rene.id, false);
+      // Sperren hat das Abo ungültig gemacht: Gerät neu eintragen.
+      await u.abo("rene", "https://push.example/rene");
     }
   });
 
   test("Gerät erloschen (410): Abo gelöscht, Hinweis im Kalender, einmal am Tag", async () => {
+    const vorher = await u.s.db.query("select 1 from public.push_subscriptions where endpoint = 'https://push.example/rene'");
+    assert.equal(vorher.rowCount, 1, "das Gerät ist eingetragen");
     u.erloschen.add("https://push.example/rene");
     await u.melden(proxmox({ schwere: "warning" }));
     assert.equal((await u.s.db.query("select 1 from public.push_subscriptions where endpoint = 'https://push.example/rene'")).rowCount, 0);
@@ -372,6 +398,7 @@ describe("Server-Alarm: Hilfen", () => {
     assert.equal(bereinigen("Sicherung um 03:00:12 fertig, Version 9.3"), "Sicherung um 03:00:12 fertig, Version 9.3");
     assert.equal(bereinigen("Adresse 2001:db8:0:1::5 und aa:bb:cc:dd:ee:ff"), "Adresse … und …");
     assert.equal(bereinigen("Zeile\u0007 mit\nSteuerzeichen"), "Zeile mit Steuerzeichen");
+    assert.equal(bereinigen("\u001b[31mFehler\u001b[0m beim Lauf"), "Fehler beim Lauf");
   });
 
   test("Dauer und Ortszeit", () => {
@@ -393,6 +420,9 @@ describe("Server-Alarm: Hilfen", () => {
   test("Meldung lesen: Zeit fehlt → jetzt; Token in konstanter Zeit", () => {
     assert.equal(liesMeldung(kuma({ zeit: "" }), 1234).zeit, 1234);
     assert.equal(liesMeldung(proxmox({ zeit: "x" }), 1234).zeit, 1234);
+    assert.equal(liesMeldung(proxmox({ zeit: BEGINN }), BEGINN).zeit, BEGINN, "Millisekunden statt Sekunden");
+    assert.equal(liesMeldung(proxmox({ zeit: -5 }), BEGINN).zeit, BEGINN);
+    assert.equal(liesMeldung(proxmox({ zeit: Math.floor(BEGINN / 1000) - 3600 }), BEGINN).zeit, BEGINN - BEGINN % 1000 - 3600_000);
     assert.equal(liesMeldung(kuma({ status: 0, monitor_id: 0 }), 1), null);
     assert.ok(tokenStimmt(`Bearer ${ALARM_TOKEN}`, [ALARM_TOKEN]));
     assert.ok(!tokenStimmt(`Bearer ${ALARM_TOKEN} `, [ALARM_TOKEN]));

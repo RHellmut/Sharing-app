@@ -7,7 +7,7 @@
 // der Server-Überwachung an (alarm.mjs).
 //
 // Ohne Anmeldung gibt es nur die App-Dateien (sie enthalten keine Daten),
-// /gesundheit und die Anmeldung selbst. Nur HTTP; HTTPS macht der Webserver
+// /gesundheit, die Anmeldung selbst und /api/server-alarm (nur mit Token). Nur HTTP; HTTPS macht der Webserver
 // davor. Einstellungen kommen aus der Umgebung, siehe liesEinstellungen.
 
 import { createServer } from "node:http";
@@ -106,6 +106,12 @@ async function liesJson(anfrage, maxBytes) {
   } catch {
     throw new Abbruch(400, "Die Anfrage ist kein gültiges JSON.");
   }
+}
+
+// Kündigt die Anfrage mehr als maxBytes an, gleich ablehnen, ohne zu lesen.
+function zuGrossAngekuendigt(anfrage, maxBytes) {
+  const angekuendigt = Number(anfrage.headers["content-length"]);
+  return Number.isFinite(angekuendigt) && angekuendigt > maxBytes;
 }
 
 function herkunftsHost(wert) {
@@ -227,8 +233,7 @@ export function erstelleServer(einst, teile) {
     if (!teile) return fehler(antwort, 400, "Ungültiger Dateipfad.");
 
     if (anfrage.method === "PUT") {
-      const angekuendigt = Number(anfrage.headers["content-length"]);
-      if (Number.isFinite(angekuendigt) && angekuendigt > dateien.maxBytes) {
+      if (zuGrossAngekuendigt(anfrage, dateien.maxBytes)) {
         return fehler(antwort, 413, "Die Datei ist zu groß.", {}, { Connection: "close" });
       }
       try {
@@ -260,15 +265,22 @@ export function erstelleServer(einst, teile) {
     const tokens = einst.alarmTokens || [];
     if (!tokens.length || !alarm) return fehler(antwort, 503, "Servermeldungen sind nicht eingerichtet.");
     if (!tokenStimmt(anfrage.headers.authorization, tokens)) return fehler(antwort, 401, "Nicht berechtigt.");
-    const angekuendigt = Number(anfrage.headers["content-length"]);
-    if (Number.isFinite(angekuendigt) && angekuendigt > MAX_ALARM_BYTES) {
+    if (zuGrossAngekuendigt(anfrage, MAX_ALARM_BYTES)) {
       return fehler(antwort, 413, "Die Anfrage ist zu groß.", {}, { Connection: "close" });
     }
-    const meldung = liesMeldung(await liesJson(anfrage, MAX_ALARM_BYTES), alarm.jetzt());
+    let koerper;
+    try {
+      koerper = await liesJson(anfrage, MAX_ALARM_BYTES);
+    } catch (f) {
+      // Kein gültiges JSON ist hier ein unbekanntes Format (422), wie jeder andere falsche Körper.
+      if (f instanceof Abbruch && f.status === 400) return fehler(antwort, 422, "Unbekanntes Format.");
+      throw f;
+    }
+    const meldung = liesMeldung(koerper, alarm.jetzt());
     if (!meldung) return fehler(antwort, 422, "Unbekanntes Format.");
     const aktion = await alarm.verarbeite(meldung);
-    // Ins Protokoll nur die Art und was daraus wurde, nie der Inhalt.
-    console.log(`Server-Alarm (${meldung.art}): ${aktion}`);
+    // Ins Protokoll nur die Quelle und was daraus wurde, nie der Inhalt.
+    console.log(`Server-Alarm (${meldung.quelle}): ${aktion}`);
     json(antwort, 200, { ok: true, aktion });
   }
 
