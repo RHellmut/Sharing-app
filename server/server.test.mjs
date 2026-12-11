@@ -7,6 +7,7 @@ import { readdir, readlink } from "node:fs/promises";
 
 import { PASSWORT, SCHLUESSEL, geraet, neueDatenbank, starteServer, uuid } from "./pruefhilfe.mjs";
 import { erstelleBremse } from "./anmeldung.mjs";
+import { schemaAnwenden } from "./datenbank.mjs";
 import { gueltigeAbos } from "./push.mjs";
 
 const AUSGABE = (mehr = {}) => ({
@@ -264,6 +265,33 @@ describe("Bremse und Einstellungen", () => {
     } finally {
       await t.schliessen();
       await s.schliessen();
+    }
+  });
+});
+
+describe("Schema", () => {
+  test("eine Datenbank aus der ersten Fassung kommt auf den heutigen Stand, wiederholbar", async () => {
+    const basis = await neueDatenbank();
+    try {
+      // So sah die Tabelle aus, als die Konten noch bei den Daten der App lagen.
+      await basis.db.query(`
+        drop table public.push_subscriptions;
+        create table public.push_subscriptions (
+          endpoint   text        primary key,
+          p256dh     text        not null,
+          auth       text        not null,
+          konto_id   uuid        references public.konten(id) on delete cascade,
+          created_at timestamptz not null default now()
+        );`);
+      await schemaAnwenden(basis.db);
+      await schemaAnwenden(basis.db);
+      const spalten = await basis.db.query(
+        "select column_name from information_schema.columns where table_name = 'push_subscriptions' order by 1");
+      assert.deepEqual(spalten.rows.map((z) => z.column_name), ["auth", "created_at", "endpoint", "konto_id", "konto_stand", "p256dh"]);
+      // Kein Fremdschlüssel mehr: Die Konten können in einer anderen Datenbank liegen.
+      await basis.db.query("insert into public.push_subscriptions (endpoint, p256dh, auth, konto_id) values ('https://push.example/x', 'p', 'a', $1)", [uuid()]);
+    } finally {
+      await basis.aufraeumen();
     }
   });
 });

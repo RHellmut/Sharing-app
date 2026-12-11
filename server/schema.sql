@@ -125,6 +125,11 @@ create table if not exists public.push_subscriptions (
   konto_stand text,
   created_at  timestamptz not null default now()
 );
+-- Datenbanken aus der ersten Fassung (Konten hier, Abo per Fremdschlüssel am
+-- Konto) auf diesen Stand bringen. Abos ohne konto_stand gelten nicht mehr;
+-- das Gerät meldet sich beim nächsten Öffnen der App neu an.
+alter table public.push_subscriptions add column if not exists konto_stand text;
+alter table public.push_subscriptions drop constraint if exists push_subscriptions_konto_id_fkey;
 
 -- Schon verschickte Erinnerungen (kein doppeltes Senden).
 -- reminder_key: "m0"/"m30"/"m60"/"m120"/"m1440" oder "at" für die feste Zeit
