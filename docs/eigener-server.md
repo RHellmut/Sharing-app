@@ -40,6 +40,7 @@ PostgreSQL        Volume /daten (Belege, Dokumente)
 | `server/dateien.mjs` | Belege und Dokumente im Volume |
 | `server/ereignisse.mjs` | Live-Abgleich: meldet den Geräten, welche Tabelle sich geändert hat |
 | `server/push.mjs` | Erinnerungen an Kalendertermine |
+| `server/alarm.mjs` | Meldungen der Server-Überwachung als Push und Kalendertermin (unten) |
 | `server/schema.sql` | Tabellen; wird bei jedem Start angewendet und ist wiederholbar |
 | `server/konto.mjs` | Konten anlegen, sperren, Passwort setzen (Befehlszeile) |
 | `server/uebernahme.mjs` | Daten und Dateien einmalig aus Supabase holen |
@@ -61,6 +62,8 @@ Das Image baut die Oberfläche mit `VITE_BACKEND=server` und enthält den Server
 | `MAX_DATEI_MB` | größte Datei beim Hochladen, Standard 50 |
 | `SITZUNG_TAGE` | Dauer einer Anmeldung, Standard 120 |
 | `KONTEN_PGHOST`, `KONTEN_PGPORT`, `KONTEN_PGDATABASE`, `KONTEN_PGUSER`, `KONTEN_PGPASSWORD` oder `KONTEN_DATENBANK_URL` | nur für eine geteilte Kontenliste (unten): die Datenbank, in der die Konten liegen. Ohne diese Angabe liegen sie in der Datenbank der App. |
+| `SERVER_ALARM_TOKEN` | Token für Meldungen der Server-Überwachung, 64 Hex-Zeichen (`openssl rand -hex 32`). Fehlt er oder ist er kürzer als 32 Zeichen, ist `/api/server-alarm` aus (503). |
+| `SERVER_ALARM_TOKEN_ALT` | nur beim Wechsel des Tokens: der bisherige, gilt daneben weiter |
 | `PORT` | Standard 8080 |
 
 Ein Schlüsselpaar für Push erzeugt das Image:
@@ -71,7 +74,7 @@ docker run --rm haushalt node server/node_modules/.bin/web-push generate-vapid-k
 
 Vor dem Container steht ein Webserver, der HTTPS macht und die Adresse des Geräts als letzten Eintrag an `X-Forwarded-For` hängt (Caddy tut das von selbst). Der Server ist nur für diesen Webserver erreichbar, nicht direkt aus dem Netz.
 
-Geheime Werte (`SITZUNG_SCHLUESSEL`, `PGPASSWORD`, `PUSH_PRIVAT`) gehören nicht ins Repository.
+Geheime Werte (`SITZUNG_SCHLUESSEL`, `PGPASSWORD`, `PUSH_PRIVAT`, `SERVER_ALARM_TOKEN`) gehören nicht ins Repository.
 
 ## Konten
 
@@ -102,13 +105,13 @@ Wer Änderungen an einer der drei Dateien macht, zieht sie in den anderen Apps n
 |---|---|
 | `passwort <name>` | neues Passwort setzen, z. B. wenn es vergessen wurde. Meldet alle Geräte dieses Kontos ab; sie bekommen auch keine Erinnerungen mehr. |
 | `sperren <name>` / `entsperren <name>` | wirkt sofort, auch auf angemeldete Geräte (z. B. Handy verloren). Sperren meldet alle Geräte des Kontos ab und beendet ihre Erinnerungen; nach dem Entsperren muss sich jedes Gerät neu anmelden und die Glocke wieder einschalten. |
-| `servermeldungen <name> <an\|aus>` | vorgemerkt für Meldungen des Servers als Push, siehe Grenzen |
+| `servermeldungen <name> <an\|aus>` | Meldungen der Server-Überwachung als Push an die Geräte dieses Kontos (unten). Gilt in allen Apps der Kontenliste; nur die Haushalts-App verschickt sie. |
 
 In der App steht das Konto in den Einstellungen: Passwort ändern (die anderen Geräte des Kontos werden abgemeldet und bekommen keine Erinnerungen mehr) und Abmelden (entfernt den gespeicherten Datenstand vom Gerät; noch nicht gesendete Ausgaben bleiben im Ausgang).
 
 ## Anmeldung und Schutz
 
-- Ohne Anmeldung gibt es nur die Anmeldeseite, die Dateien der Oberfläche und `/gesundheit`. Daten und Dateien liefert der Server nur mit gültigem Cookie.
+- Ohne Anmeldung gibt es nur die Anmeldeseite, die Dateien der Oberfläche, `/gesundheit` und `/api/server-alarm` (nur mit Token, unten). Daten und Dateien liefert der Server nur mit gültigem Cookie.
 - Das Cookie (`__Host-sitzung`) ist für Skripte nicht lesbar, gilt nur über HTTPS und 120 Tage; bei Benutzung wird es nach der Hälfte der Zeit erneuert. Es hängt am Passwort und an der Sitzungsnummer des Kontos: Ein neues Passwort und Sperren machen alle alten Cookies ungültig, auch über ein späteres Entsperren hinaus.
 - Nach 5 falschen Passwörtern für ein Konto oder von einer Adresse ist die Anmeldung dafür 15 Minuten gesperrt, insgesamt nach 30. Gezählt wird vor der Prüfung des Passworts, also auch bei vielen gleichzeitigen Versuchen. Angemeldete Geräte arbeiten weiter.
 - Ein Push-Abo hängt an der Anmeldung, mit der es angelegt wurde: Nach einem neuen Passwort oder dem Sperren des Kontos gilt es nicht mehr und wird gelöscht.
@@ -117,6 +120,48 @@ In der App steht das Konto in den Einstellungen: Passwort ändern (die anderen G
 - Tabellen, Spalten und Aktionen stehen in einer festen Liste (`server/tabellen.mjs`); sie entspricht den bisherigen RLS-Regeln. Werte gehen immer als Parameter in die Abfrage.
 - Hochgeladene Dateien liefert der Server nur als PDF oder Bild zur Anzeige aus, alles andere als Download. Eine hochgeladene HTML-Datei läuft so nie als Seite der App.
 - Startet die App ohne Netz, zeigt sie wie bisher den gespeicherten Datenstand. Läuft die Anmeldung mitten in der Arbeit ab, legt sich die Anmeldeseite über die App; Eingaben und der Ausgang bleiben erhalten.
+
+## Meldungen des Servers
+
+`POST /api/server-alarm` nimmt Meldungen der Server-Überwachung an und macht daraus Push-Nachrichten und Kalendertermine. Absender sind Uptime Kuma (Webhook mit eigenem JSON-Körper) und die Benachrichtigungen von Proxmox VE und Proxmox Backup Server (Webhook-Ziel).
+
+Einrichten:
+
+1. `SERVER_ALARM_TOKEN` setzen und den Container neu starten.
+2. `konto.mjs servermeldungen <name> an` für jedes Konto, das die Meldungen bekommen soll; auf dessen Geräten in der App die Glocke einschalten.
+3. In der Überwachung als Ziel die Adresse der App mit `/api/server-alarm` eintragen, Kopfzeile `Authorization: Bearer <token>`, `Content-Type: application/json`. Die Testnachricht von Uptime Kuma kommt als Push „Testnachricht von Uptime Kuma“.
+
+Der Endpunkt braucht weder Anmeldung noch Cookie, nur den Token. Er antwortet mit `{"ok":true,"aktion":"…"}` (`geoeffnet`, `geschlossen`, `wiederholung`, `ignoriert`, `test`, `push`), sonst 401 (Token falsch), 405, 413 (über 16 KB), 415 (kein JSON), 422 (unbekanntes Format), 503 (kein Token eingerichtet). Ein fehlgeschlagener Push ändert die Antwort nicht.
+
+Eingang:
+
+| Quelle | Körper |
+|---|---|
+| Uptime Kuma | `{"quelle":"uptime-kuma","monitor_id":7,"name":"…","status":0,"wichtig":true,"zeit":"2026-12-09 14:03:12.345","meldung":"…"}`; `status` 0 aus, 1 an, 2 ausstehend, 3 Wartung, -1 ohne Monitor (Test, Zertifikat); `zeit` in UTC |
+| Proxmox VE, Proxmox Backup Server | `{"quelle":"proxmox-ve","titel":"…","schwere":"error","zeit":1796824992,"typ":"…","rechner":"…"}`; `quelle` auch `proxmox-backup`; `schwere` `info`, `notice`, `warning`, `error` oder `unknown`; `zeit` in Sekunden |
+
+Was daraus wird:
+
+| Meldung | Push | Kalender |
+|---|---|---|
+| Dienst aus (Kuma, `status` 0) | „🔴 <Name> ist nicht erreichbar“, einmal je Ausfall | „🔴 Ausfall: <Name>“ zur Uhrzeit des Ausfalls |
+| Dienst wieder an (`status` 1) | „✅ <Name> wieder erreichbar“, nach <Dauer>; ersetzt die Nachricht zum Ausfall | derselbe Termin wird „✅ <Name>: <Dauer> ausgefallen“, mit Ende |
+| neuer Ausfall ohne Entwarnung dazwischen, oder 7 Tage keine Meldung | wie Ausfall | der alte Termin wird „✅ <Name>: Ende unbekannt“ |
+| Zertifikat läuft ab (Kuma) | „⚠️ Zertifikat <Monitor> läuft in N Tagen ab“, je Monitor einmal in 24 Stunden | ganztägiger Termin mit demselben Titel |
+| Proxmox `error` | „🔴 Server-Fehler“ mit dem Titel der Meldung | „🔴 Server: <Titel>“ |
+| Proxmox `warning`, `unknown`, `info`, `notice` | „⚠️ Server-Warnung“ oder „ℹ️ Server-Meldung“ | keiner |
+
+Dieselbe Proxmox-Meldung kommt höchstens alle 10 Minuten, `unknown` (Systemmails, z. B. stündliche cron-Ausgaben) einmal am Tag. Ausstehend und Wartung (Kuma 2, 3) ignoriert der Server, ebenso Wiederholungen eines laufenden Ausfalls.
+
+Pushes gehen nur an Geräte von Konten mit `servermeldungen an`, die nicht gesperrt sind. Kommt dort kein Push an, weil kein Gerät die Glocke eingeschaltet hat oder der Push-Dienst das Abo als erloschen meldet, steht einmal am Tag „⚠️ Server-Push: Gerät neu eintragen“ im Kalender. Die Termine gehören `person1` und lassen sich in der App wie jeder andere Termin ändern oder löschen.
+
+Datensparsam:
+
+- Titel vom Server verlieren vor Push und Kalender Adressen (URL, IPv4, IPv6, MAC), Rechnernamen mit Punkt und Zeichenfolgen ab 8 Zeichen mit Ziffer (Seriennummern, Laufwerks-IDs); an ihrer Stelle steht „…“. Der Name des meldenden Rechners bleibt. Der Text von Kuma-Meldungen ohne Monitor geht nicht in den Push.
+- Die Tabelle `server_alarme` hält nur Schlüssel, Titel und Zeiten (für Ausfalldauer und Sperrfristen). Geschlossene Einträge löscht der Server nach 90 Tagen.
+- Im Protokoll steht nur Quelle und Aktion, nie Token oder Inhalt.
+
+Token wechseln: neuen Token als `SERVER_ALARM_TOKEN`, den alten als `SERVER_ALARM_TOKEN_ALT`, Container neu starten, Überwachung umstellen, dann `SERVER_ALARM_TOKEN_ALT` entfernen.
 
 ## Verhalten bei Fehlern
 
@@ -168,6 +213,8 @@ Lokal ohne Docker für die App: Server mit `DATENBANK_URL`, `SITZUNG_SCHLUESSEL`
 
 Solange beide Betriebsarten leben, kommt jede Schemaänderung an zwei Stellen: als Migrationsblock ans Ende von `supabase-schema.sql` und wiederholbar in `server/schema.sql`. Neue Tabellen und Spalten, die die App lesen oder schreiben soll, kommen zusätzlich in die Liste in `server/tabellen.mjs`.
 
+Ausnahme: Tabellen nur für den Server selbst, die die App nie liest (bisher `server_alarme`), stehen nur in `server/schema.sql`.
+
 ## Grenzen
 
 - **Push auf dem iPhone** läuft immer über den Push-Dienst von Apple, auf Android über den von Google. Der Inhalt ist verschlüsselt (Web Push); die Dienste sehen nur, dass und wann eine Nachricht kommt.
@@ -175,6 +222,6 @@ Solange beide Betriebsarten leben, kommt jede Schemaänderung an zwei Stellen: a
 - **Abmelden gilt für das Gerät:** Der Server merkt sich keine Sitzungen. Abmelden löscht das Cookie auf dem Gerät; ein vorher kopiertes Cookie gilt weiter, bis das Passwort geändert oder das Konto gesperrt wird. Ist ein Gerät weg oder in fremden Händen: `sperren` oder `passwort`.
 - **Umstellung:** Welche Erinnerungen Supabase schon verschickt hat, wird nicht übernommen. Eine Erinnerung, die in den 10 Minuten vor dem ersten Start fällig war, kann einmal doppelt kommen.
 - **Bremse im Arbeitsspeicher:** Nach einem Neustart des Containers beginnt die Zählung der Fehlversuche neu. Wer den Namen eines Kontos kennt, kann dessen Anmeldung mit falschen Passwörtern für 15 Minuten sperren; angemeldete Geräte merken davon nichts.
-- **Meldungen des Servers als Push** (Webhook für Überwachung): noch nicht enthalten. Vorgemerkt ist dafür nur der Schalter `servermeldungen` am Konto.
+- **Meldungen des Servers** gibt es nur im Server-Betrieb, nicht mit Supabase. Kommt ein Ausfall, während der Server der App selbst nicht läuft, geht er verloren; die Überwachung schickt ihn nicht erneut.
 - **Links auf Dateien ohne Anmeldung** gibt es nicht. `createSignedUrl` liefert die geschützte Adresse; die App nutzt das nicht.
 - Echter Push-Versand und die Übernahme aus dem echten Supabase-Projekt sind nur mit Attrappen getestet.

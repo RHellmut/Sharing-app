@@ -3,7 +3,8 @@
 // Ein Prozess: liefert die gebaute App aus und stellt unter /api bereit, was
 // bisher Supabase übernahm: Tabellen (tabellen.mjs), Dateien (dateien.mjs),
 // Live-Abgleich (ereignisse.mjs), Push-Erinnerungen (push.mjs) und dazu die
-// Anmeldung je Person (anmeldung.mjs).
+// Anmeldung je Person (anmeldung.mjs). Dazu nimmt /api/server-alarm Meldungen
+// der Server-Überwachung an (alarm.mjs).
 //
 // Ohne Anmeldung gibt es nur die App-Dateien (sie enthalten keine Daten),
 // /gesundheit und die Anmeldung selbst. Nur HTTP; HTTPS macht der Webserver
@@ -25,6 +26,7 @@ import { erstelleDatenbank, schemaAnwenden, wartenAufDatenbank } from "./datenba
 import { DateiFehler, erstelleDateien, pfadTeile } from "./dateien.mjs";
 import { erstelleEreignisse } from "./ereignisse.mjs";
 import { erstelleErinnerungen, erstelleVersand } from "./push.mjs";
+import { MAX_ALARM_BYTES, erstelleAlarm, liesMeldung, tokenStimmt } from "./alarm.mjs";
 import { MAX_FILTERWERTE, fuehreAus, istAblehnung } from "./tabellen.mjs";
 
 const HIER = fileURLToPath(new URL(".", import.meta.url));
@@ -43,6 +45,9 @@ export function liesEinstellungen(env = process.env) {
     appDir: env.APP_DIR || join(HIER, "..", "public"),
     maxDateiBytes: zahl(env.MAX_DATEI_MB, 50) * 1024 * 1024,
     push,
+    // Token für /api/server-alarm; _ALT nur während eines Wechsels. Zu kurze
+    // Tokens (unter 32 Zeichen) gelten nicht.
+    alarmTokens: [env.SERVER_ALARM_TOKEN, env.SERVER_ALARM_TOKEN_ALT].map((t) => String(t || "").trim()).filter((t) => t.length >= 32),
   };
 }
 
@@ -112,7 +117,7 @@ function herkunftsHost(wert) {
 }
 
 export function erstelleServer(einst, teile) {
-  const { db, konten, sitzungen, bremse, ereignisse, dateien } = teile;
+  const { db, konten, sitzungen, bremse, ereignisse, dateien, alarm } = teile;
   const bereit = einst.schluessel.length >= MIN_SCHLUESSEL;
   const appWurzel = normalize(einst.appDir + sep);
 
@@ -249,6 +254,24 @@ export function erstelleServer(einst, teile) {
     fehler(antwort, 405, "Diese Methode gibt es hier nicht.", {}, { Allow: "GET, PUT" });
   }
 
+  // Meldungen der Server-Überwachung (alarm.mjs). Ohne Anmeldung, mit Token.
+  async function serverAlarm(anfrage, antwort) {
+    if (anfrage.method !== "POST") return fehler(antwort, 405, "Nur POST.", {}, { Allow: "POST" });
+    const tokens = einst.alarmTokens || [];
+    if (!tokens.length || !alarm) return fehler(antwort, 503, "Servermeldungen sind nicht eingerichtet.");
+    if (!tokenStimmt(anfrage.headers.authorization, tokens)) return fehler(antwort, 401, "Nicht berechtigt.");
+    const angekuendigt = Number(anfrage.headers["content-length"]);
+    if (Number.isFinite(angekuendigt) && angekuendigt > MAX_ALARM_BYTES) {
+      return fehler(antwort, 413, "Die Anfrage ist zu groß.", {}, { Connection: "close" });
+    }
+    const meldung = liesMeldung(await liesJson(anfrage, MAX_ALARM_BYTES), alarm.jetzt());
+    if (!meldung) return fehler(antwort, 422, "Unbekanntes Format.");
+    const aktion = await alarm.verarbeite(meldung);
+    // Ins Protokoll nur die Art und was daraus wurde, nie der Inhalt.
+    console.log(`Server-Alarm (${meldung.art}): ${aktion}`);
+    json(antwort, 200, { ok: true, aktion });
+  }
+
   async function appDatei(anfrage, antwort, pfad) {
     if (anfrage.method !== "GET" && anfrage.method !== "HEAD") {
       return fehler(antwort, 405, "Diese Methode gibt es hier nicht.", {}, { Allow: "GET, HEAD" });
@@ -295,6 +318,7 @@ export function erstelleServer(einst, teile) {
       }
     }
     if (!pfad.startsWith("/api/")) return appDatei(anfrage, antwort, pfad);
+    if (pfad === "/api/server-alarm") return serverAlarm(anfrage, antwort);
 
     if (!bereit) return fehler(antwort, 503, "Die Anmeldung ist nicht eingerichtet (SITZUNG_SCHLUESSEL fehlt oder ist zu kurz).");
     const schreibend = anfrage.method !== "GET" && anfrage.method !== "HEAD";
@@ -343,6 +367,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   const konten = erstelleKonten(kontenDb);
   const dateien = erstelleDateien({ wurzel: join(einst.datenDir, "dateien"), maxBytes: einst.maxDateiBytes });
   const ereignisse = erstelleEreignisse();
+  const versand = einst.push ? erstelleVersand(einst.push) : null;
   const server = erstelleServer(einst, {
     db,
     konten,
@@ -350,6 +375,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
     bremse: erstelleBremse(),
     ereignisse,
     dateien,
+    alarm: erstelleAlarm({ db, konten, senden: versand, ereignisse }),
   });
   let erinnerungen = null;
 
@@ -361,11 +387,12 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
     console.error(`SITZUNG_SCHLUESSEL fehlt oder ist kürzer als ${MIN_SCHLUESSEL} Zeichen: Die API antwortet mit 503.`);
   }
   if (einst.push) {
-    erinnerungen = erstelleErinnerungen({ db, konten, senden: erstelleVersand(einst.push) });
+    erinnerungen = erstelleErinnerungen({ db, konten, senden: versand });
     erinnerungen.starten();
   } else {
     console.log("Push ist nicht eingerichtet (PUSH_OEFFENTLICH, PUSH_PRIVAT, PUSH_ABSENDER): keine Erinnerungen.");
   }
+  if (!einst.alarmTokens.length) console.log("SERVER_ALARM_TOKEN fehlt oder ist kürzer als 32 Zeichen: /api/server-alarm ist aus.");
   server.listen(einst.port, () => console.log(`Catriver Cost lauscht auf ${einst.port}`));
 
   const beenden = () => {

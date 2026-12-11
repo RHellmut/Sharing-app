@@ -17,11 +17,13 @@ import { kontenBereit } from "./kontendb.mjs";
 import { erstelleDateien } from "./dateien.mjs";
 import { erstelleEreignisse } from "./ereignisse.mjs";
 import { erstelleServer } from "./server.mjs";
+import { erstelleAlarm } from "./alarm.mjs";
 
 const VERWALTUNG = process.env.TEST_DATENBANK_URL || "postgres://postgres:probe@127.0.0.1:55432/postgres";
 
 export const SCHLUESSEL = "test-schluessel-mit-mehr-als-32-zeichen-0000";
 export const PASSWORT = "ein-langes-test-passwort";
+export const ALARM_TOKEN = "a".repeat(64);
 
 export async function neueDatenbank() {
   const name = `test_${randomBytes(6).toString("hex")}`;
@@ -81,7 +83,8 @@ export function geraet(basis, { herkunft = true } = {}) {
 }
 
 // kontenDb: eigene Datenbank für die Kontenliste (geteilt mit anderen Apps).
-export async function starteServer({ einst = {}, jetzt, bremse, maxDateiBytes = 1024 * 1024, db: fremdeDb, kontenDb } = {}) {
+// senden: Attrappe für den Push-Versand der Servermeldungen (alarm.mjs).
+export async function starteServer({ einst = {}, jetzt, bremse, maxDateiBytes = 1024 * 1024, db: fremdeDb, kontenDb, senden = null } = {}) {
   const basisDb = fremdeDb ? null : await neueDatenbank();
   const db = fremdeDb || basisDb.db;
   const ordner = await mkdtemp(join(tmpdir(), "haushalt-test-"));
@@ -97,7 +100,7 @@ export async function starteServer({ einst = {}, jetzt, bremse, maxDateiBytes = 
   const ereignisse = erstelleEreignisse();
   const volleEinst = {
     port: 0, schluessel: SCHLUESSEL, sitzungTage: 120, datenDir: ordner, appDir,
-    maxDateiBytes, push: { oeffentlich: "oeffentlicher-test-schluessel" }, ...einst,
+    maxDateiBytes, push: { oeffentlich: "oeffentlicher-test-schluessel" }, alarmTokens: [ALARM_TOKEN], ...einst,
   };
   const server = erstelleServer(volleEinst, {
     db,
@@ -106,6 +109,7 @@ export async function starteServer({ einst = {}, jetzt, bremse, maxDateiBytes = 
     bremse: bremse || erstelleBremse({ jetzt }),
     ereignisse,
     dateien,
+    alarm: erstelleAlarm({ db, konten, senden, ereignisse, jetzt }),
   });
   await new Promise((fertig) => server.listen(0, "127.0.0.1", fertig));
   const basis = `http://127.0.0.1:${server.address().port}`;

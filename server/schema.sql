@@ -139,3 +139,20 @@ create table if not exists public.sent_push_notifications (
   sent_at      timestamptz not null default now(),
   primary key (event_id, reminder_key)
 );
+
+-- Meldungen der Server-Überwachung (alarm.mjs, /api/server-alarm). Nur der
+-- Server liest und schreibt; die App kommt an diese Tabelle nicht heran
+-- (sie steht nicht in tabellen.mjs). Ein offener Alarm je Schlüssel.
+create table if not exists public.server_alarme (
+  id          uuid        primary key default gen_random_uuid(),
+  schluessel  text        not null,
+  quelle      text        not null,
+  titel       text        not null,
+  status      text        not null default 'offen' check (status in ('offen', 'geschlossen')),
+  beginn      timestamptz not null default now(),
+  ende        timestamptz,
+  zuletzt     timestamptz not null default now(),
+  kalender_id uuid        references public.calendar_events (id) on delete set null
+);
+create unique index if not exists server_alarme_offen on public.server_alarme (schluessel) where status = 'offen';
+create index if not exists server_alarme_zuletzt on public.server_alarme (schluessel, zuletzt desc);
