@@ -66,7 +66,11 @@ describe("Anmeldung", () => {
     const g = geraet(s.basis);
     g.setzeCookie(`__Host-sitzung=${lisa.id}.${ablauf}.${mac}`);
     assert.equal((await g.ruf("/api/sitzung")).status, 401);
-    g.setzeCookie(`__Host-sitzung=${wert.slice(0, -2)}AA`);
+    // Das erste Zeichen des HMAC tauschen: Es trägt sechs volle Bit, die
+    // Bytes ändern sich also immer. (Am letzten Zeichen zählen nur vier Bit;
+    // ein Tausch dort kann dieselben Bytes ergeben, dann gilt das Cookie.)
+    const anders = (mac[0] === "A" ? "B" : "A") + mac.slice(1);
+    g.setzeCookie(`__Host-sitzung=${wert.split(".")[0]}.${ablauf}.${anders}`);
     assert.equal((await g.ruf("/api/sitzung")).status, 401);
     g.setzeCookie(`__Host-sitzung=${wert.split(".")[0]}.${Number(ablauf) + 1000}.${mac}`);
     assert.equal((await g.ruf("/api/sitzung")).status, 401);
