@@ -64,8 +64,8 @@ export const TABELLEN = {
     spalten: ["id", "name", "location", "category", "mime_type", "size_bytes", "storage_path", "created_at", "vertrag_key"],
     aktionen: ALLE,
   },
-  // Push-Abo des Geräts: nur anlegen und abmelden, nie lesen. Das Konto
-  // setzt der Server aus der Sitzung.
+  // Push-Abo des Geräts: nur anlegen und abmelden, nie lesen. Konto und
+  // Stand der Anmeldung setzt der Server aus der Sitzung.
   push_subscriptions: {
     schluessel: { endpoint: "text" },
     spalten: ["endpoint", "p256dh", "auth"],
@@ -152,7 +152,7 @@ function zeilen(def, werte, tabelle) {
 }
 
 // Baut aus einer Anfrage das SQL. Wirft Ablehnung, wenn sie nicht erlaubt ist.
-export function baueAbfrage(anfrage, { kontoId } = {}) {
+export function baueAbfrage(anfrage, { kontoId, kontoStand = null } = {}) {
   const tabelle = String(anfrage?.tabelle || "");
   const def = Object.hasOwn(TABELLEN, tabelle) ? TABELLEN[tabelle] : null;
   if (!def) throw verboten(`Tabelle „${tabelle}“ gibt es nicht.`);
@@ -191,9 +191,9 @@ export function baueAbfrage(anfrage, { kontoId } = {}) {
     let quelle = `select ${namen.join(", ")} from jsonb_populate_recordset(null::${ziel}, $1::jsonb)`;
     if (def.mitKonto) {
       if (!kontoId) throw verboten("Ohne Konto geht das nicht.");
-      werte.push(kontoId);
-      felder.push("konto_id");
-      quelle = `select ${namen.join(", ")}, $2::uuid from jsonb_populate_recordset(null::${ziel}, $1::jsonb)`;
+      werte.push(kontoId, kontoStand);
+      felder.push("konto_id", "konto_stand");
+      quelle = `select ${namen.join(", ")}, $2::uuid, $3::text from jsonb_populate_recordset(null::${ziel}, $1::jsonb)`;
     }
     let konflikt = "";
     if (aktion === "upsert") {

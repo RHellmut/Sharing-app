@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
 
-import { erstelleKonten, nameNormal, passwortErlaubt, passwortHash, passwortStimmt } from "./anmeldung.mjs";
+import { erstelleKonten, kontoStand, nameNormal, passwortErlaubt, passwortHash, passwortStimmt } from "./anmeldung.mjs";
 import { befehl } from "./konto.mjs";
 import { neueDatenbank } from "./pruefhilfe.mjs";
 
@@ -43,22 +43,15 @@ describe("Konten verwalten", () => {
     assert.ok(await erstelleKonten(db).pruefen("lisa", "neues-geheimes-passwort"));
   });
 
-  test("ein neues Passwort von der Befehlszeile nimmt die Push-Abos des Kontos mit", async () => {
-    const lisa = await erstelleKonten(db).nachName("lisa");
-    await db.query("insert into public.push_subscriptions (endpoint, p256dh, auth, konto_id) values ('https://push.example/alt', 'p', 'a', $1)", [lisa.id]);
-    await lauf(["passwort", "lisa"], "neues-geheimes-passwort");
-    assert.equal((await db.query("select 1 from public.push_subscriptions")).rowCount, 0);
-  });
 
   test("sperren, entsperren, Servermeldungen", async () => {
     const konten = erstelleKonten(db);
-    const lisa = await konten.nachName("lisa");
-    await db.query("insert into public.push_subscriptions (endpoint, p256dh, auth, konto_id) values ('https://push.example/lisa', 'p', 'a', $1)", [lisa.id]);
+    const vorher = kontoStand(await konten.nachName("lisa"));
     await lauf(["sperren", "lisa"]);
     assert.equal(await konten.pruefen("lisa", "neues-geheimes-passwort"), null);
-    assert.equal((await db.query("select 1 from public.push_subscriptions")).rowCount, 0, "Sperren nimmt die Push-Abos mit");
     await lauf(["entsperren", "lisa"]);
     assert.ok(await konten.pruefen("lisa", "neues-geheimes-passwort"));
+    assert.notEqual(kontoStand(await konten.nachName("lisa")), vorher, "Anmeldungen von vor dem Sperren gelten nicht mehr");
     await lauf(["servermeldungen", "rene", "an"]);
     await lauf(["liste"]);
     assert.equal(zeilen[0], "rene\tperson1\taktiv\tServermeldungen");

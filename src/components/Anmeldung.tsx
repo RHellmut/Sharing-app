@@ -84,7 +84,7 @@ export function Anmeldung({ client, hinweis, onAngemeldet }: Props) {
           <LogIn size={18} />
           {laeuft ? 'Anmelden…' : 'Anmelden'}
         </button>
-        <p className="text-center text-[11px] text-gray-400">Dieses Gerät bleibt 90 Tage angemeldet.</p>
+        <p className="text-center text-[11px] text-gray-400">Dieses Gerät bleibt 120 Tage angemeldet.</p>
       </form>
     </div>
   );

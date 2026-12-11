@@ -1,21 +1,26 @@
 // Konten verwalten: node server/konto.mjs <befehl>
 //
+// Diese Datei ist in mehreren Apps gleich (siehe anmeldung.mjs). Teilen sich
+// die Apps eine Kontenliste, wirkt jeder Befehl in allen, egal in welcher
+// App er läuft.
+//
 //   liste                          alle Konten zeigen
 //   anlegen <name> <person1|person2>   neues Konto, fragt das Passwort ab
-//   passwort <name>                neues Passwort setzen (meldet alle Geräte des Kontos ab)
+//   passwort <name>                neues Passwort setzen (meldet alle Geräte des Kontos ab,
+//                                  in jeder App)
 //   sperren <name>                 Konto sperren (wirkt sofort; meldet alle Geräte des Kontos ab,
 //                                  auch über ein späteres Entsperren hinaus)
 //   entsperren <name>
 //   servermeldungen <name> <an|aus>    Meldungen des Servers als Push an dieses Konto
 //
 // Das Passwort wird zweimal abgefragt und nicht angezeigt. Es steht nie in
-// der Befehlszeile und wird nicht ausgegeben. Im Container:
-//   docker compose exec haushalt node server/konto.mjs anlegen rene person1
+// der Befehlszeile und wird nicht ausgegeben. Im Container der App, z. B.:
+//   docker compose exec <dienst> node server/konto.mjs anlegen <name> person1
 
 import { fileURLToPath } from "node:url";
 import { createInterface } from "node:readline";
-import { erstelleDatenbank, schemaAnwenden } from "./datenbank.mjs";
 import { MIN_PASSWORT, erstelleKonten, nameNormal, passwortErlaubt } from "./anmeldung.mjs";
+import { erstelleKontenDb, kontenBereit } from "./kontendb.mjs";
 
 // Liest eine Zeile ohne Anzeige (am Terminal) oder aus der Eingabe (Pipe).
 function erstelleFrage(eingabe = process.stdin, ausgabe = process.stderr) {
@@ -99,7 +104,6 @@ export async function befehl(args, { db, passwort = neuesPasswort, aus = console
   if (was === "passwort") {
     const konto = await holen();
     await konten.passwortSetzen(konto.id, await passwort());
-    await konten.abosLoeschen(konto.id);
     return aus(`Neues Passwort für „${konto.name}“ gesetzt. Alle Geräte dieses Kontos sind abgemeldet.`);
   }
   if (was === "sperren" || was === "entsperren") {
@@ -117,9 +121,9 @@ export async function befehl(args, { db, passwort = neuesPasswort, aus = console
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
-  const db = erstelleDatenbank({ url: process.env.DATENBANK_URL || "", max: 1 });
+  const db = erstelleKontenDb(process.env, { max: 1 });
   try {
-    await schemaAnwenden(db);
+    await kontenBereit(db, { versuche: 1 });
     await befehl(process.argv.slice(2), { db });
   } catch (fehler) {
     console.error(fehler.message);

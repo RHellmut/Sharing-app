@@ -13,6 +13,7 @@ import pg from "pg";
 
 import { erstelleBremse, erstelleKonten, erstelleSitzungen } from "./anmeldung.mjs";
 import { erstelleDatenbank, schemaAnwenden } from "./datenbank.mjs";
+import { kontenBereit } from "./kontendb.mjs";
 import { erstelleDateien } from "./dateien.mjs";
 import { erstelleEreignisse } from "./ereignisse.mjs";
 import { erstelleServer } from "./server.mjs";
@@ -32,6 +33,8 @@ export async function neueDatenbank() {
   url.pathname = `/${name}`;
   const db = erstelleDatenbank({ url: url.href });
   await schemaAnwenden(db);
+  // Ohne eigene Datenbank für die Konten liegt die Liste bei den Daten der App.
+  await kontenBereit(db, { versuche: 1 });
   return {
     db,
     url: url.href,
@@ -77,7 +80,8 @@ export function geraet(basis, { herkunft = true } = {}) {
   };
 }
 
-export async function starteServer({ einst = {}, jetzt, bremse, maxDateiBytes = 1024 * 1024, db: fremdeDb } = {}) {
+// kontenDb: eigene Datenbank für die Kontenliste (geteilt mit anderen Apps).
+export async function starteServer({ einst = {}, jetzt, bremse, maxDateiBytes = 1024 * 1024, db: fremdeDb, kontenDb } = {}) {
   const basisDb = fremdeDb ? null : await neueDatenbank();
   const db = fremdeDb || basisDb.db;
   const ordner = await mkdtemp(join(tmpdir(), "haushalt-test-"));
@@ -87,12 +91,12 @@ export async function starteServer({ einst = {}, jetzt, bremse, maxDateiBytes = 
   await writeFile(join(appDir, "sw.js"), "// sw");
   await writeFile(join(appDir, "assets", "app-abc123.js"), "console.log(1)");
 
-  const konten = erstelleKonten(db);
+  const konten = erstelleKonten(kontenDb || db);
   const dateien = erstelleDateien({ wurzel: join(ordner, "dateien"), maxBytes: maxDateiBytes });
   await dateien.vorbereiten();
   const ereignisse = erstelleEreignisse();
   const volleEinst = {
-    port: 0, schluessel: SCHLUESSEL, sitzungTage: 90, datenDir: ordner, appDir,
+    port: 0, schluessel: SCHLUESSEL, sitzungTage: 120, datenDir: ordner, appDir,
     maxDateiBytes, push: { oeffentlich: "oeffentlicher-test-schluessel" }, ...einst,
   };
   const server = erstelleServer(volleEinst, {

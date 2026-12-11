@@ -10,6 +10,8 @@
 
 import { sendNotification } from "web-push";
 
+import { kontoStand } from "./anmeldung.mjs";
+
 // Eine Erinnerung geht zu ihrer Zeit raus, nicht früher (der Takt ist eine
 // Minute). War der Server gerade aus, wird sie bis zu 10 Minuten nachgeholt.
 const NACHHOLEN_MS = 10 * 60_000;
@@ -108,7 +110,20 @@ export async function sendeAnAbos(db, senden, abos, nachricht) {
   return zugestellt;
 }
 
-export function erstelleErinnerungen({ db, senden, jetzt = Date.now }) {
+// Die Abos, die noch gelten: Das Konto gibt es, es ist nicht gesperrt, und
+// die Anmeldung, mit der das Abo angelegt wurde, gilt noch (kontoStand).
+// Alle anderen werden gelöscht: Abgemeldete Geräte bekommen nichts mehr.
+export async function gueltigeAbos(db, konten) {
+  const alle = (await db.query("select endpoint, p256dh, auth, konto_id, konto_stand from public.push_subscriptions")).rows;
+  if (!alle.length) return [];
+  const staende = new Map((await konten.alle()).filter((k) => !k.gesperrt).map((k) => [k.id, kontoStand(k)]));
+  const gueltig = alle.filter((abo) => abo.konto_id && staende.get(abo.konto_id) === abo.konto_stand);
+  const verfallen = alle.filter((abo) => !gueltig.includes(abo)).map((abo) => abo.endpoint);
+  if (verfallen.length) await db.query("delete from public.push_subscriptions where endpoint = any($1::text[])", [verfallen]);
+  return gueltig;
+}
+
+export function erstelleErinnerungen({ db, konten, senden, jetzt = Date.now }) {
   let laeuft = false;
 
   // Ein Durchgang. Gibt die verschickten Erinnerungen zurück (für Tests).
@@ -123,6 +138,9 @@ export function erstelleErinnerungen({ db, senden, jetzt = Date.now }) {
       const faellig = faelligeErinnerungen(termine, jetzt());
       if (!faellig.length) return [];
 
+      // Vor dem Vermerken: Fällt die Kontenliste gerade aus, bleibt die
+      // Erinnerung für den nächsten Durchgang stehen.
+      const abos = await gueltigeAbos(db, konten);
       const namenZeile = (await db.query("select person1_name, person2_name from public.settings where id = 1")).rows[0];
       const namen = { person1: namenZeile?.person1_name ?? "Person 1", person2: namenZeile?.person2_name ?? "Person 2" };
       const verschickt = [];
@@ -133,10 +151,6 @@ export function erstelleErinnerungen({ db, senden, jetzt = Date.now }) {
           [erinnerung.termin.id, erinnerung.schluessel],
         );
         if (neu.rowCount === 0) continue;
-        const abos = (await db.query(
-          "select a.endpoint, a.p256dh, a.auth from public.push_subscriptions a " +
-          "join public.konten k on k.id = a.konto_id where not k.gesperrt",
-        )).rows;
         const nachricht = nachrichtFuer(erinnerung, namen);
         const zugestellt = await sendeAnAbos(db, senden, abos, nachricht);
         verschickt.push({ ...nachricht, zugestellt });
