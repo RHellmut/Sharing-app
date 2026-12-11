@@ -35,6 +35,7 @@ PostgreSQL        Volume /daten (Belege, Dokumente)
 |---|---|
 | `server/server.mjs` | Routen, Auslieferung der Oberfläche, Start |
 | `server/anmeldung.mjs` | Konten, Passwort-Hash (scrypt), Cookie, Bremse gegen Durchprobieren |
+| `server/kontendb.mjs` | die Kontenliste: Tabelle `konten` und wo sie liegt |
 | `server/tabellen.mjs` | Was die App an welcher Tabelle darf (wie bisher die RLS-Regeln) und die Abfragen dazu |
 | `server/dateien.mjs` | Belege und Dokumente im Volume |
 | `server/ereignisse.mjs` | Live-Abgleich: meldet den Geräten, welche Tabelle sich geändert hat |
@@ -58,7 +59,8 @@ Das Image baut die Oberfläche mit `VITE_BACKEND=server` und enthält den Server
 | `PUSH_OEFFENTLICH`, `PUSH_PRIVAT`, `PUSH_ABSENDER` | Schlüsselpaar für Web-Push und eine Kontaktadresse (`mailto:…` oder `https://…`) für die Push-Dienste. Fehlt einer der drei Werte, ist Push aus und die Glocke in der App verschwindet. |
 | `DATEN_DIR` | Ordner für Belege und Dokumente, im Image `/daten` (als Volume einhängen) |
 | `MAX_DATEI_MB` | größte Datei beim Hochladen, Standard 50 |
-| `SITZUNG_TAGE` | Dauer einer Anmeldung, Standard 90 |
+| `SITZUNG_TAGE` | Dauer einer Anmeldung, Standard 120 |
+| `KONTEN_PGHOST`, `KONTEN_PGPORT`, `KONTEN_PGDATABASE`, `KONTEN_PGUSER`, `KONTEN_PGPASSWORD` oder `KONTEN_DATENBANK_URL` | nur für eine geteilte Kontenliste (unten): die Datenbank, in der die Konten liegen. Ohne diese Angabe liegen sie in der Datenbank der App. |
 | `PORT` | Standard 8080 |
 
 Ein Schlüsselpaar für Push erzeugt das Image:
@@ -83,10 +85,23 @@ docker compose exec haushalt node server/konto.mjs liste
 
 Das Passwort wird zweimal abgefragt und nicht angezeigt (mindestens 12 Zeichen). `person1` und `person2` sind die beiden Personen der App.
 
+### Eine Kontenliste für mehrere Apps
+
+Die Anmeldung steckt in drei Dateien, die in mehreren Apps gleich sind: `server/anmeldung.mjs` (Passwörter, Cookies, Bremse), `server/kontendb.mjs` (die Tabelle `konten`) und `server/konto.mjs` (die Befehle oben). Zeigen die Apps mit `KONTEN_PG…` auf dieselbe Datenbank, teilen sie sich die Konten:
+
+- gleicher Name und gleiches Passwort in allen Apps; angemeldet wird je App (jede hat ihr eigenes Cookie und ihren eigenen `SITZUNG_SCHLUESSEL`)
+- ein neues Passwort, egal in welcher App gesetzt, meldet die Geräte des Kontos in allen Apps ab; Sperren ebenso
+- die Befehle von `konto.mjs` wirken in allen Apps, egal in welchem Container sie laufen
+- die Tabelle legt an, wer zuerst startet; der Benutzer der Datenbank braucht dafür das Recht, Tabellen anzulegen
+
+Jede beteiligte App kann die Kontenliste lesen und ändern. Eine Schwachstelle in einer von ihnen betrifft damit die Konten aller.
+
+Wer Änderungen an einer der drei Dateien macht, zieht sie in den anderen Apps nach.
+
 | Befehl | Wirkung |
 |---|---|
-| `passwort <name>` | neues Passwort setzen, z. B. wenn es vergessen wurde. Meldet alle Geräte dieses Kontos ab und löscht ihre Push-Abos. |
-| `sperren <name>` / `entsperren <name>` | wirkt sofort, auch auf angemeldete Geräte (z. B. Handy verloren). Sperren meldet alle Geräte des Kontos ab und löscht ihre Push-Abos; nach dem Entsperren muss sich jedes Gerät neu anmelden. |
+| `passwort <name>` | neues Passwort setzen, z. B. wenn es vergessen wurde. Meldet alle Geräte dieses Kontos ab; sie bekommen auch keine Erinnerungen mehr. |
+| `sperren <name>` / `entsperren <name>` | wirkt sofort, auch auf angemeldete Geräte (z. B. Handy verloren). Sperren meldet alle Geräte des Kontos ab und beendet ihre Erinnerungen; nach dem Entsperren muss sich jedes Gerät neu anmelden und die Glocke wieder einschalten. |
 | `servermeldungen <name> <an\|aus>` | vorgemerkt für Meldungen des Servers als Push, siehe Grenzen |
 
 In der App steht das Konto in den Einstellungen: Passwort ändern (die anderen Geräte des Kontos werden abgemeldet und bekommen keine Erinnerungen mehr) und Abmelden (entfernt den gespeicherten Datenstand vom Gerät; noch nicht gesendete Ausgaben bleiben im Ausgang).
@@ -94,9 +109,10 @@ In der App steht das Konto in den Einstellungen: Passwort ändern (die anderen G
 ## Anmeldung und Schutz
 
 - Ohne Anmeldung gibt es nur die Anmeldeseite, die Dateien der Oberfläche und `/gesundheit`. Daten und Dateien liefert der Server nur mit gültigem Cookie.
-- Das Cookie (`__Host-sitzung`) ist für Skripte nicht lesbar, gilt nur über HTTPS und 90 Tage; bei Benutzung wird es nach der Hälfte der Zeit erneuert. Es hängt am Passwort und an der Sitzungsnummer des Kontos: Ein neues Passwort und Sperren machen alle alten Cookies ungültig, auch über ein späteres Entsperren hinaus.
+- Das Cookie (`__Host-sitzung`) ist für Skripte nicht lesbar, gilt nur über HTTPS und 120 Tage; bei Benutzung wird es nach der Hälfte der Zeit erneuert. Es hängt am Passwort und an der Sitzungsnummer des Kontos: Ein neues Passwort und Sperren machen alle alten Cookies ungültig, auch über ein späteres Entsperren hinaus.
 - Nach 5 falschen Passwörtern für ein Konto oder von einer Adresse ist die Anmeldung dafür 15 Minuten gesperrt, insgesamt nach 30. Gezählt wird vor der Prüfung des Passworts, also auch bei vielen gleichzeitigen Versuchen. Angemeldete Geräte arbeiten weiter.
-- Erinnerungen gehen nur an Geräte nicht gesperrter Konten, zur eingestellten Zeit (der Takt ist eine Minute). War der Server gerade aus, holt er bis zu 10 Minuten nach.
+- Ein Push-Abo hängt an der Anmeldung, mit der es angelegt wurde: Nach einem neuen Passwort oder dem Sperren des Kontos gilt es nicht mehr und wird gelöscht.
+- Erinnerungen gehen nur an Geräte mit gültigem Abo, zur eingestellten Zeit (der Takt ist eine Minute). War der Server gerade aus, holt er bis zu 10 Minuten nach.
 - Schreibende Anfragen nimmt der Server nur von der eigenen Seite an (Prüfung von `Origin` und `Sec-Fetch-Site`).
 - Tabellen, Spalten und Aktionen stehen in einer festen Liste (`server/tabellen.mjs`); sie entspricht den bisherigen RLS-Regeln. Werte gehen immer als Parameter in die Abfrage.
 - Hochgeladene Dateien liefert der Server nur als PDF oder Bild zur Anzeige aus, alles andere als Download. Eine hochgeladene HTML-Datei läuft so nie als Seite der App.

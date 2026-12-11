@@ -17,9 +17,10 @@ import { extname, join, normalize, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import {
-  COOKIE, MIN_SCHLUESSEL, cookieAus, cookieSetzen, erstelleBremse, erstelleKonten, erstelleSitzungen,
-  passwortErlaubt, passwortStimmt,
+  COOKIE, MIN_SCHLUESSEL, SITZUNG_TAGE, cookieAus, cookieSetzen, erstelleBremse, erstelleKonten, erstelleSitzungen,
+  kontoStand, passwortErlaubt, passwortStimmt,
 } from "./anmeldung.mjs";
+import { erstelleKontenDb, kontenBereit, kontenGetrennt } from "./kontendb.mjs";
 import { erstelleDatenbank, schemaAnwenden, wartenAufDatenbank } from "./datenbank.mjs";
 import { DateiFehler, erstelleDateien, pfadTeile } from "./dateien.mjs";
 import { erstelleEreignisse } from "./ereignisse.mjs";
@@ -36,7 +37,7 @@ export function liesEinstellungen(env = process.env) {
   return {
     port: zahl(env.PORT, 8080),
     schluessel: String(env.SITZUNG_SCHLUESSEL || ""),
-    sitzungTage: zahl(env.SITZUNG_TAGE, 90),
+    sitzungTage: zahl(env.SITZUNG_TAGE, SITZUNG_TAGE),
     datenbankUrl: env.DATENBANK_URL || "",
     datenDir: env.DATEN_DIR || "/daten",
     appDir: env.APP_DIR || join(HIER, "..", "public"),
@@ -182,18 +183,20 @@ export function erstelleServer(einst, teile) {
     versuch.erfolg();
     if (!passwortErlaubt(koerper.neu)) return fehler(antwort, 400, "Das neue Passwort braucht mindestens 12 Zeichen.");
     const hash = await konten.passwortSetzen(konto.id, String(koerper.neu));
+    const neu = { ...konto, passwort_hash: hash };
     // Alle anderen Geräte dieses Kontos sind damit abgemeldet; dieses bleibt.
-    // Ihre Push-Abos gehen mit: Nur das Abo dieses Geräts (abo) bleibt.
-    await konten.abosLoeschen(konto.id, typeof koerper.abo === "string" && koerper.abo ? koerper.abo : null);
-    json(antwort, 200, { ok: true }, {
-      "Set-Cookie": cookieSetzen(sitzungen.ausstellen({ ...konto, passwort_hash: hash }), sitzungen.dauer),
-    });
+    // Ihre Push-Abos gehen mit: Nur das Abo dieses Geräts (abo) bleibt und
+    // hängt jetzt an der neuen Anmeldung.
+    const abo = typeof koerper.abo === "string" && koerper.abo ? koerper.abo : null;
+    await db.query("delete from public.push_subscriptions where konto_id = $1::uuid and endpoint is distinct from $2", [konto.id, abo]);
+    await db.query("update public.push_subscriptions set konto_stand = $2 where konto_id = $1::uuid", [konto.id, kontoStand(neu)]);
+    json(antwort, 200, { ok: true }, { "Set-Cookie": cookieSetzen(sitzungen.ausstellen(neu), sitzungen.dauer) });
   }
 
   async function tabelle(anfrage, antwort, konto) {
     const koerper = await liesJson(anfrage, 2 * 1024 * 1024);
     try {
-      const { daten, aendert } = await fuehreAus(db, koerper, { kontoId: konto.id });
+      const { daten, aendert } = await fuehreAus(db, koerper, { kontoId: konto.id, kontoStand: kontoStand(konto) });
       if (aendert.length) ereignisse.melde(aendert);
       json(antwort, 200, { daten });
     } catch (f) {
@@ -285,6 +288,7 @@ export function erstelleServer(einst, teile) {
       if (!bereit) return json(antwort, 503, { ok: false, grund: "einstellungen" });
       try {
         await db.query("select 1");
+        await konten.erreichbar();
         return json(antwort, 200, { ok: true });
       } catch {
         return json(antwort, 503, { ok: false, grund: "datenbank" });
@@ -333,11 +337,15 @@ export function erstelleServer(einst, teile) {
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   const einst = liesEinstellungen();
   const db = erstelleDatenbank({ url: einst.datenbankUrl });
+  // Die Kontenliste liegt in der eigenen Datenbank oder in einer, die sich
+  // mehrere Apps teilen (kontendb.mjs).
+  const kontenDb = kontenGetrennt() ? erstelleKontenDb() : db;
+  const konten = erstelleKonten(kontenDb);
   const dateien = erstelleDateien({ wurzel: join(einst.datenDir, "dateien"), maxBytes: einst.maxDateiBytes });
   const ereignisse = erstelleEreignisse();
   const server = erstelleServer(einst, {
     db,
-    konten: erstelleKonten(db),
+    konten,
     sitzungen: erstelleSitzungen({ schluessel: einst.schluessel, tage: einst.sitzungTage }),
     bremse: erstelleBremse(),
     ereignisse,
@@ -347,12 +355,13 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
 
   await wartenAufDatenbank(db);
   await schemaAnwenden(db);
+  await kontenBereit(kontenDb);
   await dateien.vorbereiten();
   if (einst.schluessel.length < MIN_SCHLUESSEL) {
     console.error(`SITZUNG_SCHLUESSEL fehlt oder ist kürzer als ${MIN_SCHLUESSEL} Zeichen: Die API antwortet mit 503.`);
   }
   if (einst.push) {
-    erinnerungen = erstelleErinnerungen({ db, senden: erstelleVersand(einst.push) });
+    erinnerungen = erstelleErinnerungen({ db, konten, senden: erstelleVersand(einst.push) });
     erinnerungen.starten();
   } else {
     console.log("Push ist nicht eingerichtet (PUSH_OEFFENTLICH, PUSH_PRIVAT, PUSH_ABSENDER): keine Erinnerungen.");
@@ -362,7 +371,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   const beenden = () => {
     erinnerungen?.stoppen();
     ereignisse.schliessen();
-    server.close(() => db.end().finally(() => process.exit(0)));
+    server.close(() => Promise.allSettled([db.end(), kontenDb === db ? null : kontenDb.end()]).finally(() => process.exit(0)));
     setTimeout(() => process.exit(0), 5000).unref();
   };
   process.on("SIGTERM", beenden);

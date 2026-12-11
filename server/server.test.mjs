@@ -5,8 +5,10 @@ import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
 import { readdir, readlink } from "node:fs/promises";
 
-import { PASSWORT, SCHLUESSEL, geraet, starteServer, uuid } from "./pruefhilfe.mjs";
+import { PASSWORT, SCHLUESSEL, geraet, neueDatenbank, starteServer, uuid } from "./pruefhilfe.mjs";
 import { erstelleBremse } from "./anmeldung.mjs";
+import { schemaAnwenden } from "./datenbank.mjs";
+import { gueltigeAbos } from "./push.mjs";
 
 const AUSGABE = (mehr = {}) => ({
   id: uuid(), description: "Wocheneinkauf", amount: 42.5, category_id: "aldi", paid_by: "person1",
@@ -65,25 +67,32 @@ describe("Anmeldung", () => {
     const g = geraet(s.basis);
     g.setzeCookie(`__Host-sitzung=${lisa.id}.${ablauf}.${mac}`);
     assert.equal((await g.ruf("/api/sitzung")).status, 401);
-    g.setzeCookie(`__Host-sitzung=${wert.slice(0, -2)}AA`);
+    // Das erste Zeichen des HMAC tauschen: Es trägt sechs volle Bit, die
+    // Bytes ändern sich also immer. (Am letzten Zeichen zählen nur vier Bit;
+    // ein Tausch dort kann dieselben Bytes ergeben, dann gilt das Cookie.)
+    const anders = (mac[0] === "A" ? "B" : "A") + mac.slice(1);
+    g.setzeCookie(`__Host-sitzung=${wert.split(".")[0]}.${ablauf}.${anders}`);
     assert.equal((await g.ruf("/api/sitzung")).status, 401);
     g.setzeCookie(`__Host-sitzung=${wert.split(".")[0]}.${Number(ablauf) + 1000}.${mac}`);
     assert.equal((await g.ruf("/api/sitzung")).status, 401);
   });
 
-  test("die Sitzung läuft nach 90 Tagen ab und wird nach der Hälfte erneuert", async () => {
+  test("die Sitzung läuft nach 120 Tagen ab und wird nach der Hälfte erneuert", async () => {
     const g = geraet(s.basis);
     await g.anmelden("rene");
     const start = g.cookie();
     uhr.jetzt += 10 * 24 * 3600 * 1000;
     assert.equal((await g.ruf("/api/sitzung")).headers.get("set-cookie"), null);
-    uhr.jetzt += 40 * 24 * 3600 * 1000;
+    uhr.jetzt += 55 * 24 * 3600 * 1000;
     const a = await g.ruf("/api/sitzung");
     assert.equal(a.status, 200);
     assert.notEqual(g.cookie(), start, "frisches Cookie nach der halben Laufzeit");
     g.setzeCookie(start);
-    uhr.jetzt += 41 * 24 * 3600 * 1000;
-    assert.equal((await g.ruf("/api/sitzung")).status, 401, "das alte Cookie ist nach 91 Tagen abgelaufen");
+    uhr.jetzt += 54 * 24 * 3600 * 1000;
+    assert.equal((await g.ruf("/api/sitzung")).status, 200, "das alte Cookie gilt bis zum 120. Tag");
+    g.setzeCookie(start);
+    uhr.jetzt += 2 * 24 * 3600 * 1000;
+    assert.equal((await g.ruf("/api/sitzung")).status, 401, "das alte Cookie ist nach 121 Tagen abgelaufen");
   });
 
   test("ein gesperrtes Konto ist sofort abgemeldet und kann sich nicht anmelden", async () => {
@@ -101,12 +110,10 @@ describe("Anmeldung", () => {
     assert.equal((await g.ruf("/api/sitzung")).status, 200);
   });
 
-  test("Sperren und Passwort ändern nehmen die Push-Abos der abgemeldeten Geräte mit", async () => {
+  test("Push-Abos hängen an der Anmeldung: Passwort ändern und Sperren beenden die der abgemeldeten Geräte", async () => {
     await s.konten.anlegen({ name: "pushtest", person: "person1", passwort: PASSWORT });
     const konto = await s.konten.nachName("pushtest");
-    const abos = async () => (await s.db.query(
-      "select endpoint from public.push_subscriptions where konto_id = $1 order by endpoint", [konto.id],
-    )).rows.map((z) => z.endpoint);
+    const gueltig = async () => (await gueltigeAbos(s.db, s.konten)).filter((a) => a.konto_id === konto.id).map((a) => a.endpoint).sort();
     const eins = geraet(s.basis);
     const zwei = geraet(s.basis);
     await eins.anmelden("pushtest");
@@ -114,15 +121,25 @@ describe("Anmeldung", () => {
     const abo = (endpoint) => ({ tabelle: "push_subscriptions", aktion: "upsert", werte: { endpoint, p256dh: "p", auth: "a" } });
     await eins.db(abo("https://push.example/eins"));
     await zwei.db(abo("https://push.example/zwei"));
-    assert.deepEqual(await abos(), ["https://push.example/eins", "https://push.example/zwei"]);
+    assert.deepEqual(await gueltig(), ["https://push.example/eins", "https://push.example/zwei"]);
 
     const neu = PASSWORT + "-neu";
     const gut = await eins.ruf("/api/konto/passwort", { methode: "POST", json: { alt: PASSWORT, neu, abo: "https://push.example/eins" } });
     assert.equal(gut.status, 200);
-    assert.deepEqual(await abos(), ["https://push.example/eins"], "nur das Abo des Geräts bleibt, das geändert hat");
+    assert.deepEqual(await gueltig(), ["https://push.example/eins"], "nur das Abo des Geräts bleibt, das geändert hat");
 
+    // Neues Passwort von der Befehlszeile (oder aus einer anderen App): Alle Geräte sind abgemeldet
+    await s.konten.passwortSetzen(konto.id, PASSWORT + "-drei");
+    assert.deepEqual(await gueltig(), [], "nach einem Passwort von außen gilt kein Abo mehr");
+    assert.equal((await s.db.query("select 1 from public.push_subscriptions where konto_id = $1", [konto.id])).rowCount, 0, "verfallene Abos werden gelöscht");
+
+    await eins.anmelden("pushtest", PASSWORT + "-drei");
+    await eins.db(abo("https://push.example/eins"));
+    assert.deepEqual(await gueltig(), ["https://push.example/eins"]);
     await s.konten.sperren(konto.id, true);
-    assert.deepEqual(await abos(), [], "ein gesperrtes Konto hat keine Abos mehr");
+    assert.deepEqual(await gueltig(), [], "ein gesperrtes Konto bekommt nichts");
+    await s.konten.sperren(konto.id, false);
+    assert.deepEqual(await gueltig(), [], "auch nach dem Entsperren nicht: Die Geräte müssen sich neu anmelden");
   });
 
   test("Passwort ändern: altes Passwort nötig, andere Geräte abgemeldet, dieses bleibt", async () => {
@@ -248,6 +265,95 @@ describe("Bremse und Einstellungen", () => {
     } finally {
       await t.schliessen();
       await s.schliessen();
+    }
+  });
+});
+
+describe("Schema", () => {
+  test("eine Datenbank aus der ersten Fassung kommt auf den heutigen Stand, wiederholbar", async () => {
+    const basis = await neueDatenbank();
+    try {
+      // So sah die Tabelle aus, als die Konten noch bei den Daten der App lagen.
+      await basis.db.query(`
+        drop table public.push_subscriptions;
+        create table public.push_subscriptions (
+          endpoint   text        primary key,
+          p256dh     text        not null,
+          auth       text        not null,
+          konto_id   uuid        references public.konten(id) on delete cascade,
+          created_at timestamptz not null default now()
+        );`);
+      await schemaAnwenden(basis.db);
+      await schemaAnwenden(basis.db);
+      const spalten = await basis.db.query(
+        "select column_name from information_schema.columns where table_name = 'push_subscriptions' order by 1");
+      assert.deepEqual(spalten.rows.map((z) => z.column_name), ["auth", "created_at", "endpoint", "konto_id", "konto_stand", "p256dh"]);
+      // Kein Fremdschlüssel mehr: Die Konten können in einer anderen Datenbank liegen.
+      await basis.db.query("insert into public.push_subscriptions (endpoint, p256dh, auth, konto_id) values ('https://push.example/x', 'p', 'a', $1)", [uuid()]);
+    } finally {
+      await basis.aufraeumen();
+    }
+  });
+});
+
+describe("Kontenliste in einer eigenen Datenbank (mit anderen Apps geteilt)", () => {
+  test("zwei Apps, eine Kontenliste: gleiches Konto, Sperren und neues Passwort wirken in beiden", async () => {
+    const liste = await neueDatenbank();
+    const a = await starteServer({ kontenDb: liste.db });
+    const b = await starteServer({ kontenDb: liste.db, einst: { schluessel: SCHLUESSEL.replace("0000", "2222") } });
+    try {
+      const konto = await a.konten.anlegen({ name: "lisa", person: "person2", passwort: PASSWORT });
+      assert.equal((await a.db.query("select count(*)::int as n from public.konten")).rows[0].n, 0, "die Datenbank der App selbst führt keine Konten");
+      const beiA = geraet(a.basis);
+      const beiB = geraet(b.basis);
+      assert.equal((await beiA.anmelden("lisa")).status, 200);
+      assert.equal((await beiB.anmelden("lisa")).status, 200, "dasselbe Passwort gilt in der zweiten App");
+      beiB.setzeCookie(beiA.cookie());
+      assert.equal((await beiB.ruf("/api/sitzung")).status, 401, "das Cookie der einen App gilt in der anderen nicht");
+      assert.equal((await beiB.anmelden("lisa")).status, 200);
+
+      // Push-Abo in App A, obwohl das Konto in einer anderen Datenbank liegt
+      const abo = await beiA.db({ tabelle: "push_subscriptions", aktion: "upsert", werte: { endpoint: "https://push.example/a", p256dh: "p", auth: "a" } });
+      assert.equal(abo.status, 200);
+      assert.equal((await gueltigeAbos(a.db, a.konten)).length, 1);
+
+      // Passwort in App B ändern: App A ist abgemeldet, ihr Abo verfällt
+      const neu = PASSWORT + "-neu";
+      assert.equal((await beiB.ruf("/api/konto/passwort", { methode: "POST", json: { alt: PASSWORT, neu } })).status, 200);
+      assert.equal((await beiB.ruf("/api/sitzung")).status, 200);
+      assert.equal((await beiA.ruf("/api/sitzung")).status, 401);
+      assert.equal((await gueltigeAbos(a.db, a.konten)).length, 0);
+      assert.equal((await beiA.anmelden("lisa", neu)).status, 200);
+
+      // Sperren wirkt in beiden
+      await b.konten.sperren(konto.id, true);
+      assert.equal((await beiA.ruf("/api/sitzung")).status, 401);
+      assert.equal((await beiB.ruf("/api/sitzung")).status, 401);
+    } finally {
+      await a.schliessen();
+      await b.schliessen();
+      await liste.aufraeumen();
+    }
+  });
+
+  test("fällt die Kontenliste aus, meldet /gesundheit das und niemand wird abgemeldet", async () => {
+    const liste = await neueDatenbank();
+    const a = await starteServer({ kontenDb: liste.db });
+    try {
+      await a.konten.anlegen({ name: "rene", person: "person1", passwort: PASSWORT });
+      const g = geraet(a.basis);
+      await g.anmelden("rene");
+      const echt = liste.db.query.bind(liste.db);
+      liste.db.query = async () => { throw Object.assign(new Error("Neustart"), { code: "57P01" }); };
+      assert.equal((await fetch(a.basis + "/gesundheit")).status, 503);
+      const antwort = await g.ruf("/api/sitzung");
+      assert.equal(antwort.status, 503, "Ausfall, keine Abmeldung");
+      assert.notEqual(g.cookie(), "");
+      liste.db.query = echt;
+      assert.equal((await g.ruf("/api/sitzung")).status, 200);
+    } finally {
+      await a.schliessen();
+      await liste.aufraeumen();
     }
   });
 });

@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
 
 import { erstelleErinnerungen, faelligeErinnerungen, nachrichtFuer, ortszeitVersatz, titelFuer } from "./push.mjs";
+import { kontoStand } from "./anmeldung.mjs";
 import { erstelleKonten } from "./anmeldung.mjs";
 import { neueDatenbank, uuid } from "./pruefhilfe.mjs";
 
@@ -88,12 +89,16 @@ describe("Durchgang", () => {
     const konten = erstelleKonten(db);
     const rene = await konten.anlegen({ name: "rene", person: "person1", passwort: "ein-langes-passwort-1" });
     const gast = await konten.anlegen({ name: "gast", person: "person2", passwort: "ein-langes-passwort-2" });
+    const abo = (endpoint, konto, stand = kontoStand(konto)) =>
+      db.query("insert into public.push_subscriptions (endpoint, p256dh, auth, konto_id, konto_stand) values ($1, 'p', 'a', $2, $3)", [endpoint, konto.id, stand]);
     for (const endpoint of ["https://push.example/a", "https://push.example/b", "https://push.example/erloschen", "https://push.example/gestoert"]) {
-      await db.query("insert into public.push_subscriptions (endpoint, p256dh, auth, konto_id) values ($1, 'p', 'a', $2)", [endpoint, rene.id]);
+      await abo(endpoint, rene);
     }
-    // Gesperrtes Konto und Abo ohne Konto: bekommen nichts
-    await db.query("insert into public.push_subscriptions (endpoint, p256dh, auth, konto_id) values ('https://push.example/gesperrt', 'p', 'a', $1)", [gast.id]);
+    // Bekommen nichts und werden gelöscht: gesperrtes Konto, Abo einer
+    // früheren Anmeldung (altes Passwort), Abo ohne Konto
+    await abo("https://push.example/gesperrt", gast);
     await db.query("update public.konten set gesperrt = true where id = $1", [gast.id]);
+    await abo("https://push.example/alt", rene, "stand-vor-dem-neuen-passwort");
     await db.query("insert into public.push_subscriptions (endpoint, p256dh, auth) values ('https://push.example/herrenlos', 'p', 'a')");
     const gesendet = [];
     const senden = async (abo, nachricht) => {
@@ -102,15 +107,15 @@ describe("Durchgang", () => {
       gesendet.push([abo.endpoint, nachricht]);
     };
     const uhr = { jetzt: utc("2026-12-11T16:30:00Z") };
-    const erinnerungen = erstelleErinnerungen({ db, senden, jetzt: () => uhr.jetzt });
+    const erinnerungen = erstelleErinnerungen({ db, konten, senden, jetzt: () => uhr.jetzt });
 
     const erster = await erinnerungen.lauf();
     assert.equal(erster.length, 1);
     assert.deepEqual(erster[0], { title: "⏰ In 30 Min: Zahnarzt", body: "18:00 Uhr · Eins", tag: `event-${id}-m30`, zugestellt: 2 });
     assert.deepEqual(gesendet.map(([e]) => e).sort(), ["https://push.example/a", "https://push.example/b"]);
-    const abos = (await db.query("select endpoint from public.push_subscriptions where konto_id = $1 order by endpoint", [rene.id])).rows.map((z) => z.endpoint);
+    const abos = (await db.query("select endpoint from public.push_subscriptions order by endpoint")).rows.map((z) => z.endpoint);
     assert.deepEqual(abos, ["https://push.example/a", "https://push.example/b", "https://push.example/gestoert"],
-      "410 löscht das Abo, eine Störung nicht");
+      "410 löscht das Abo, eine Störung nicht; verfallene Abos sind weg");
 
     uhr.jetzt += 60_000;
     assert.deepEqual(await erinnerungen.lauf(), [], "im selben Fenster kein zweites Mal");
@@ -119,7 +124,7 @@ describe("Durchgang", () => {
 
   test("ohne fällige Erinnerung passiert nichts", async () => {
     const senden = async () => { throw new Error("darf nicht senden"); };
-    const erinnerungen = erstelleErinnerungen({ db, senden, jetzt: () => utc("2027-06-01T12:00:00Z") });
+    const erinnerungen = erstelleErinnerungen({ db, konten: erstelleKonten(db), senden, jetzt: () => utc("2027-06-01T12:00:00Z") });
     assert.deepEqual(await erinnerungen.lauf(), []);
   });
 });

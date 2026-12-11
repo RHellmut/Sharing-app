@@ -1,6 +1,11 @@
 // Anmeldung: ein Konto je Person, ein langlebiges Cookie je Gerät.
 //
-// - Passwörter liegen nur als scrypt-Hash in der Tabelle konten.
+// Diese Datei, kontendb.mjs und konto.mjs sind in mehreren Apps gleich, die
+// sich eine Kontenliste teilen: gleicher Name und gleiches Passwort überall,
+// Sperren und ein neues Passwort wirken in allen. Änderungen dort nachziehen.
+//
+// - Passwörter liegen nur als scrypt-Hash in der Tabelle konten
+//   (kontendb.mjs).
 // - Die Sitzung steht im Cookie selbst: Konto, Ablaufzeit und ein HMAC mit
 //   SITZUNG_SCHLUESSEL. Der Server merkt sich keine Sitzungen. In den HMAC
 //   fließen der Hash des Passworts und die Sitzungsnummer des Kontos ein:
@@ -65,6 +70,10 @@ const LEER_HASH = "scrypt:AAAAAAAAAAAAAAAAAAAAAA:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
 export function erstelleKonten(db) {
   const FELDER = "id, name, person, passwort_hash, gesperrt, servermeldungen, sitzung_nr";
   return {
+    // Wirft, wenn die Kontenliste nicht erreichbar ist (Gesundheitscheck).
+    async erreichbar() {
+      await db.query("select 1 from public.konten limit 1");
+    },
     async nachId(id) {
       if (!UUID_FORM.test(String(id))) return null;
       return (await db.query(`select ${FELDER} from public.konten where id = $1::uuid`, [id])).rows[0] ?? null;
@@ -90,18 +99,9 @@ export function erstelleKonten(db) {
       return hash;
     },
     // Sperren und Entsperren zählen die Sitzungsnummer hoch: Cookies von
-    // vorher gelten nie wieder. Beim Sperren gehen auch die Push-Abos.
+    // vorher gelten nie wieder.
     async sperren(id, gesperrt) {
       await db.query("update public.konten set gesperrt = $2, sitzung_nr = sitzung_nr + 1 where id = $1::uuid", [id, gesperrt]);
-      if (gesperrt) await this.abosLoeschen(id);
-    },
-    // Löscht die Push-Abos des Kontos, außer dem mit dieser Adresse: Geräte,
-    // die abgemeldet wurden, bekommen keine Erinnerungen mehr.
-    async abosLoeschen(id, ausser = null) {
-      await db.query(
-        "delete from public.push_subscriptions where konto_id = $1::uuid and endpoint is distinct from $2",
-        [id, ausser],
-      );
     },
     async servermeldungen(id, an) {
       await db.query("update public.konten set servermeldungen = $2 where id = $1::uuid", [id, an]);
@@ -115,12 +115,21 @@ export function erstelleKonten(db) {
   };
 }
 
+// Woran eine Anmeldung hängt: Passwort und Sitzungsnummer des Kontos. Ändert
+// sich eines davon, gilt nichts mehr, was mit dem alten Stand ausgestellt
+// wurde (Cookies; Apps können daran auch anderes binden, z. B. Push-Abos).
+export function kontoStand(konto) {
+  return createHash("sha256")
+    .update(`${Number(konto.sitzung_nr) || 0}.${String(konto.passwort_hash)}`)
+    .digest("base64url");
+}
+
+export const SITZUNG_TAGE = 120;
+
 // Sitzungen ohne Speicher: Cookie-Wert "<Konto>.<Ablauf in Sekunden>.<HMAC>".
-export function erstelleSitzungen({ schluessel, tage = 90, jetzt = Date.now }) {
+export function erstelleSitzungen({ schluessel, tage = SITZUNG_TAGE, jetzt = Date.now }) {
   const mac = (konto, ablauf) =>
-    createHmac("sha256", schluessel)
-      .update(`${konto.id}.${ablauf}.${Number(konto.sitzung_nr) || 0}.${createHash("sha256").update(String(konto.passwort_hash)).digest("base64url")}`)
-      .digest();
+    createHmac("sha256", schluessel).update(`${konto.id}.${ablauf}.${kontoStand(konto)}`).digest();
   const dauer = tage * 24 * 3600;
 
   return {

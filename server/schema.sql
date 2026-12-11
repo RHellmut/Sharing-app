@@ -12,7 +12,8 @@
 --   über die API nach der Anmeldung; welche Tabelle was darf, steht in
 --   server/tabellen.mjs
 -- - keine Storage-Buckets: Belege und Dokumente liegen als Dateien im Volume
--- - neu: konten (Anmeldung je Person); push_subscriptions gehören einem Konto
+-- - neu: Anmeldung je Person (Kontenliste in server/kontendb.mjs);
+--   push_subscriptions gehören einem Konto
 -- ============================================================
 
 create table if not exists public.expenses (
@@ -109,26 +110,26 @@ create table if not exists public.documents (
 );
 create index if not exists documents_vertrag_key_idx on public.documents (vertrag_key);
 
--- Anmeldung: ein Konto je Person. Angelegt und gesperrt wird mit
--- server/konto.mjs, das Passwort ändert jede Person selbst in der App.
-create table if not exists public.konten (
-  id              uuid        primary key default gen_random_uuid(),
-  name            text        not null unique,          -- Anmeldename, klein geschrieben
-  person          text        not null check (person in ('person1', 'person2')),
-  passwort_hash   text        not null,                 -- scrypt:<Salz>:<Hash>
-  gesperrt        boolean     not null default false,
-  servermeldungen boolean     not null default false,   -- bekommt Meldungen des Servers als Push
-  sitzung_nr      integer     not null default 0,       -- steigt beim Sperren und Entsperren: alte Cookies gelten nicht mehr
-  created_at      timestamptz not null default now()
-);
+-- Die Konten (Anmeldung je Person) stehen nicht hier: Die Kontenliste kann
+-- in einer eigenen Datenbank liegen, die sich mehrere Apps teilen
+-- (server/kontendb.mjs).
 
+-- Push-Abo eines Geräts. konto_id und konto_stand setzt der Server aus der
+-- Anmeldung: Ein Abo gilt nur, solange die Anmeldung gilt, mit der es
+-- angelegt wurde (anderes Passwort, gesperrtes Konto: keine Erinnerungen).
 create table if not exists public.push_subscriptions (
-  endpoint   text        primary key,
-  p256dh     text        not null,
-  auth       text        not null,
-  konto_id   uuid        references public.konten(id) on delete cascade,
-  created_at timestamptz not null default now()
+  endpoint    text        primary key,
+  p256dh      text        not null,
+  auth        text        not null,
+  konto_id    uuid,
+  konto_stand text,
+  created_at  timestamptz not null default now()
 );
+-- Datenbanken aus der ersten Fassung (Konten hier, Abo per Fremdschlüssel am
+-- Konto) auf diesen Stand bringen. Abos ohne konto_stand gelten nicht mehr;
+-- das Gerät meldet sich beim nächsten Öffnen der App neu an.
+alter table public.push_subscriptions add column if not exists konto_stand text;
+alter table public.push_subscriptions drop constraint if exists push_subscriptions_konto_id_fkey;
 
 -- Schon verschickte Erinnerungen (kein doppeltes Senden).
 -- reminder_key: "m0"/"m30"/"m60"/"m120"/"m1440" oder "at" für die feste Zeit
