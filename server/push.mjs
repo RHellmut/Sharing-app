@@ -31,6 +31,12 @@ export function ortszeitVersatz(utc) {
 }
 
 // "YYYY-MM-DD" und "HH:MM" in Ortszeit -> UTC in Millisekunden
+/** Datum "YYYY-MM-DD" und Uhrzeit "HH:MM" in mitteleuropäischer Ortszeit. */
+export function ortszeit(ms) {
+  const ort = new Date(ms + ortszeitVersatz(new Date(ms)) * 3_600_000).toISOString();
+  return { datum: ort.slice(0, 10), zeit: ort.slice(11, 16) };
+}
+
 export function ortszeitNachUtc(datum, zeit, versatz) {
   const [j, m, t] = String(datum).split("-").map(Number);
   const [h, min] = String(zeit).split(":").map(Number);
@@ -91,9 +97,11 @@ export function erstelleVersand({ oeffentlich, privat, absender }) {
 }
 
 // Verschickt eine Nachricht an Abos. Abos, die der Push-Dienst als erloschen
-// meldet (404, 410), werden gelöscht. Gibt die Zahl der Zustellungen zurück.
+// meldet (404, 410), werden gelöscht. Gibt die Zahl der Zustellungen und die
+// Zahl der gelöschten Abos zurück.
 export async function sendeAnAbos(db, senden, abos, nachricht) {
   let zugestellt = 0;
+  let erloschen = 0;
   for (const abo of abos) {
     try {
       await senden(abo, nachricht);
@@ -102,12 +110,13 @@ export async function sendeAnAbos(db, senden, abos, nachricht) {
       const status = fehler?.statusCode;
       if (status === 404 || status === 410) {
         await db.query("delete from public.push_subscriptions where endpoint = $1", [abo.endpoint]);
+        erloschen += 1;
       } else {
         console.error("Push fehlgeschlagen:", status ?? fehler?.message ?? "unbekannt");
       }
     }
   }
-  return zugestellt;
+  return { zugestellt, erloschen };
 }
 
 // Die Abos, die noch gelten: Das Konto gibt es, es ist nicht gesperrt, und
@@ -152,7 +161,7 @@ export function erstelleErinnerungen({ db, konten, senden, jetzt = Date.now }) {
         );
         if (neu.rowCount === 0) continue;
         const nachricht = nachrichtFuer(erinnerung, namen);
-        const zugestellt = await sendeAnAbos(db, senden, abos, nachricht);
+        const { zugestellt } = await sendeAnAbos(db, senden, abos, nachricht);
         verschickt.push({ ...nachricht, zugestellt });
       }
       return verschickt;

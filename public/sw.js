@@ -85,6 +85,9 @@ self.addEventListener('push', event => {
       icon: '/icon-192.png',
       badge: '/icon-192.png',
       tag: data.tag ?? 'catriver-reminder',
+      // Ersetzt eine Nachricht mit gleichem tag eine ältere (z. B. Entwarnung
+      // nach Ausfall), soll sie trotzdem Ton und Vibration auslösen.
+      renotify: Boolean(data.tag),
       vibrate: [200, 100, 200],
       data: { url: '/' },
     })
