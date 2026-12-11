@@ -29,6 +29,8 @@ self.addEventListener('fetch', event => {
 
   // Always fetch Supabase calls live — never cache them
   if (url.hostname.includes('supabase')) return;
+  // Eigener Server: API (Daten, Dateien, Anmeldung, Live-Abgleich) nie zwischenspeichern
+  if (url.origin === self.location.origin && (url.pathname.startsWith('/api/') || url.pathname === '/gesundheit')) return;
   // Versionsprüfung immer live (sonst sähe die App nie einen neuen Build)
   if (url.pathname === '/version.json') return;
 

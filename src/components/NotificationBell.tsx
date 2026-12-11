@@ -2,16 +2,24 @@ import React, { useEffect, useState } from 'react';
 import { Bell, BellOff } from 'lucide-react';
 import { supabase } from '../supabaseClient';
 import { isPushSupported, subscribeToPush, getCurrentSubscription, unsubscribeFromPush } from '../lib/pushNotifications';
+import { beiSitzung } from '../sitzung';
 
 export function NotificationBell() {
   const [status, setStatus] = useState<'loading' | 'unsupported' | 'enabled' | 'disabled'>('loading');
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
-    if (!isPushSupported()) { setStatus('unsupported'); return; }
-    getCurrentSubscription().then(sub => {
-      setStatus(sub ? 'enabled' : 'disabled');
-    });
+    let aktiv = true;
+    const pruefe = () => {
+      if (!isPushSupported()) { setStatus('unsupported'); return; }
+      void getCurrentSubscription().then(sub => {
+        if (aktiv) setStatus(sub ? 'enabled' : 'disabled');
+      });
+    };
+    pruefe();
+    // Eigener Server: Der Push-Schlüssel kommt mit der Anmeldung, also danach neu prüfen
+    const ab = beiSitzung(pruefe);
+    return () => { aktiv = false; ab(); };
   }, []);
 
   if (status === 'unsupported' || status === 'loading') return null;

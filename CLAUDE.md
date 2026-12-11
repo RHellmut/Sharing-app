@@ -48,13 +48,22 @@ Immer `npm run build` vor dem Commit ausführen — TypeScript-Fehler dürfen ni
 
 - **Framework:** React 18 + TypeScript + Vite
 - **Styling:** Tailwind CSS + Lucide React Icons
-- **Backend:** Supabase (PostgreSQL + Realtime WebSocket + REST)
+- **Backend:** Supabase (PostgreSQL + Realtime WebSocket + REST) oder der eigene Server aus `server/` (zweite Betriebsart, siehe unten)
 - **State:** Custom Hook `useStore()` in `src/storage.ts` — optimistische Updates mit Rollback
 - **Neue Ausgaben:** laufen über den Ausgang `src/outbox.ts` (IndexedDB): erst auf dem Gerät sichern, dann senden; Netzfehler/Timeout → bleibt `pending` und wird erneut gesendet (Start, `online`, Sichtbarkeit, 30-s-Poll); nur echte Server-Ablehnung (SQLSTATE) → Rollback + `setOpError`. Optimistische Einträge nie ohne Bestätigung verwerfen.
 - **Schnellstart:** letzter Datenstand liegt in localStorage (`src/dataCache.ts`) und wird sofort angezeigt; Abgleich im Hintergrund (Status im Kopf: `SyncStatus`). Fetch-Funktionen dürfen bei Fehlern den State nicht leeren (`if (!data) return`).
 - **Deploy:** Vercel Auto-Deploy aus GitHub `main`
 - **Updates:** Service Worker wartet beim Start max. 2 s aufs Netz, sonst gespeicherte Startseite; `src/updateCheck.ts` vergleicht `version.json` (Build-Zeit) und lädt direkt nach dem Start automatisch neu, später per Hinweis. Cache-Name in `public/sw.js` und `updateCheck.ts` gleich halten.
 - **PWA:** Service Worker + Web App Manifest, installierbar auf iOS/Android
+
+## Zwei Betriebsarten
+
+Der Build entscheidet (`src/supabaseClient.ts`): ohne `VITE_BACKEND` Supabase wie bisher, mit `VITE_BACKEND=server` der eigene Server (`docs/eigener-server.md`).
+
+- **App-Code bleibt gleich.** Komponenten und `src/storage.ts` rufen in beiden Betriebsarten `supabase.…` auf. Im Server-Betrieb steckt dahinter `src/serverClient.ts`. Nutzt neuer Code eine Supabase-Funktion, die `serverClient.ts` noch nicht kennt (z. B. einen neuen Filter), dort ergänzen und in `server/klient.test.mjs` testen.
+- **Schemaänderungen an zwei Stellen:** Migrationsblock ans Ende von `supabase-schema.sql` und wiederholbar in `server/schema.sql`. Soll die App die Tabelle oder Spalte lesen oder schreiben, zusätzlich in die Liste in `server/tabellen.mjs` (sie ersetzt die RLS-Regeln).
+- **Fehler wie bei Supabase:** Ablehnungen tragen einen SQLSTATE-Code, Netz- und Serverfehler nicht. Darauf verlässt sich der Ausgang (`src/outbox.ts`).
+- **Tests des Servers:** `cd server && npm test` (braucht eine PostgreSQL, siehe `server/pruefhilfe.mjs`). Vor einem Commit mit Änderungen in `server/` oder `src/serverClient.ts` ausführen, zusätzlich `VITE_BACKEND=server npm run build`.
 
 ## Git-Workflow
 
