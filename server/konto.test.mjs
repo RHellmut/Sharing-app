@@ -5,6 +5,7 @@ import { after, before, describe, test } from "node:test";
 
 import { erstelleKonten, kontoStand, nameNormal, passwortErlaubt, passwortHash, passwortStimmt } from "./anmeldung.mjs";
 import { befehl } from "./konto.mjs";
+import { erstelleKontenDb } from "./kontendb.mjs";
 import { neueDatenbank } from "./pruefhilfe.mjs";
 
 describe("Konten verwalten", () => {
@@ -57,6 +58,23 @@ describe("Konten verwalten", () => {
     assert.equal(zeilen[0], "rene\tperson1\taktiv\tServermeldungen");
     await assert.rejects(lauf(["sperren", "niemand"]), /gibt es nicht/);
     await assert.rejects(lauf(["unsinn"]), /Befehle:/);
+  });
+});
+
+describe("Kontenliste", () => {
+  test("antwortet die Datenbank nicht, endet die Abfrage nach der Frist mit einem Fehler", async () => {
+    const basis = await neueDatenbank();
+    const db = erstelleKontenDb({ KONTEN_DATENBANK_URL: basis.url }, { max: 1, fristMs: 300 });
+    try {
+      const start = Date.now();
+      await assert.rejects(db.query("select pg_sleep(5)"), /timeout/i);
+      assert.ok(Date.now() - start < 3000, "wartet nicht auf die Datenbank");
+      // Die stumme Verbindung ist verworfen, die nächste Abfrage bekommt eine neue.
+      assert.equal((await erstelleKonten(db).alle()).length, 0);
+    } finally {
+      await db.end();
+      await basis.aufraeumen();
+    }
   });
 });
 

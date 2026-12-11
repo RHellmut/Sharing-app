@@ -48,12 +48,17 @@ export function kontenVerbindung(env = process.env) {
   return env.DATENBANK_URL ? { connectionString: env.DATENBANK_URL } : {};
 }
 
-export function erstelleKontenDb(env = process.env, { max = 3 } = {}) {
+// fristMs: Antwortet die Datenbank nicht (Verbindung stumm statt getrennt),
+// endet eine Abfrage nach dieser Zeit mit einem Fehler, statt die Anfrage
+// der App hängen zu lassen. Die Verbindung wird dann verworfen.
+export function erstelleKontenDb(env = process.env, { max = 3, fristMs = 8000 } = {}) {
   const pool = new pg.Pool({
     ...kontenVerbindung(env),
     max,
     connectionTimeoutMillis: 5000,
     idleTimeoutMillis: 30_000,
+    query_timeout: fristMs,
+    keepAlive: true,
   });
   // Ein abgerissener Leerlauf-Anschluss darf den Prozess nicht beenden.
   pool.on("error", (fehler) => console.error("Kontenliste:", fehler.message));
