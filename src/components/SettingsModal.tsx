@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { X, Save, Users } from 'lucide-react';
 import { Settings } from '../types';
+import { KontoBereich } from './KontoBereich';
 
 interface Props {
   settings: Settings;
@@ -21,7 +22,7 @@ export function SettingsModal({ settings, onUpdate, onClose }: Props) {
 
   return (
     <div className="fixed inset-0 bg-black/50 z-50 flex items-end sm:items-center justify-center p-4">
-      <div className="bg-white rounded-2xl w-full max-w-md shadow-xl">
+      <div className="bg-white rounded-2xl w-full max-w-md shadow-xl max-h-full overflow-y-auto">
         <div className="flex items-center justify-between p-5 border-b border-gray-100">
           <h2 className="text-lg font-semibold flex items-center gap-2">
             <Users size={20} className="text-slate-600" />
@@ -54,6 +55,9 @@ export function SettingsModal({ settings, onUpdate, onClose }: Props) {
             />
           </div>
         </div>
+
+        {/* Nur im Betrieb mit eigenem Server sichtbar */}
+        <KontoBereich />
 
         <div className="p-5 border-t border-gray-100 space-y-3">
           <button

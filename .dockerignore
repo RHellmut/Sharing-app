@@ -1,0 +1,18 @@
+# Ins Image kommt nur, was Bau und Server brauchen. Alles andere bleibt
+# draußen, vor allem .env-Dateien und lokale Pakete.
+*
+!package.json
+!package-lock.json
+!index.html
+!vite.config.ts
+!tsconfig.json
+!tsconfig.node.json
+!postcss.config.js
+!tailwind.config.js
+!public
+!src
+!server
+server/node_modules
+server/*.test.mjs
+server/pruefhilfe.mjs
+**/.env*

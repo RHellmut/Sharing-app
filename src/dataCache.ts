@@ -49,3 +49,8 @@ export function writeCache(data: CachedData): void {
     console.warn('[cache] Speichern fehlgeschlagen:', err);
   }
 }
+
+/** Beim Abmelden: den Datenstand vom Gerät entfernen (der Ausgang bleibt) */
+export function clearCache(): void {
+  try { localStorage.removeItem(KEY); } catch { /* privater Modus */ }
+}

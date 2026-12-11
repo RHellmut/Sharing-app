@@ -24,3 +24,51 @@ jobs:
         env:
           VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
           VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
+
+  # Betrieb mit eigenem Server (docs/eigener-server.md): Tests des Servers
+  # gegen eine echte PostgreSQL, Bau der Oberfläche und des Images.
+  server:
+    name: Eigener Server
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:18.7
+        env:
+          POSTGRES_PASSWORD: probe
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      TEST_DATENBANK_URL: postgres://postgres:probe@127.0.0.1:5432/postgres
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'npm'
+          cache-dependency-path: |
+            package-lock.json
+            server/package-lock.json
+
+      - run: npm ci
+
+      - name: Oberfläche für den eigenen Server bauen
+        run: npm run build
+        env:
+          VITE_BACKEND: server
+
+      - name: Pakete des Servers
+        run: npm ci
+        working-directory: server
+
+      - name: Tests des Servers
+        run: npm test
+        working-directory: server
+
+      - name: Image bauen
+        run: docker build -t haushalt:pruefung .
