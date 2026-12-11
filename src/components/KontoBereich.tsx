@@ -3,9 +3,14 @@ import { KeyRound, LogOut } from 'lucide-react';
 import { serverClient, supabase } from '../supabaseClient';
 import { aktuelleSitzung } from '../sitzung';
 import { clearCache } from '../dataCache';
-import { unsubscribeFromPush } from '../lib/pushNotifications';
+import { getCurrentSubscription, unsubscribeFromPush } from '../lib/pushNotifications';
 
 const MIN_PASSWORT = 12;   // wie server/anmeldung.mjs
+
+/** Push-Abfragen mit Frist: ohne Service Worker käme die Antwort nie */
+function mitFrist<T>(aufgabe: Promise<T>, ms = 3000): Promise<T | null> {
+  return Promise.race([aufgabe, new Promise<null>(fertig => setTimeout(() => fertig(null), ms))]);
+}
 
 /**
  * Konto in den Einstellungen, nur im Betrieb mit eigenem Server: wer
@@ -31,7 +36,9 @@ export function KontoBereich() {
     setLaeuft(true);
     setMeldung(null);
     try {
-      const antwort = await client.passwortAendern(alt, neu);
+      // Das Push-Abo dieses Geräts bleibt, die der anderen (abgemeldeten) Geräte löscht der Server
+      const abo = await mitFrist(getCurrentSubscription()).catch(() => null);
+      const antwort = await client.passwortAendern(alt, neu, abo?.endpoint ?? null);
       if (antwort.ok) {
         setAlt(''); setNeu(''); setNeu2(''); setOffen(false);
         setMeldung({ art: 'ok', text: 'Passwort geändert. Deine anderen Geräte sind jetzt abgemeldet.' });
@@ -48,13 +55,9 @@ export function KontoBereich() {
     setLaeuft(true);
     setMeldung(null);
     try {
-      // Push auf diesem Gerät beenden, solange die Anmeldung noch gilt (nicht
-      // kritisch). Mit Frist: ohne Service Worker käme die Antwort nie.
+      // Push auf diesem Gerät beenden, solange die Anmeldung noch gilt (nicht kritisch)
       try {
-        const endpoint = await Promise.race([
-          unsubscribeFromPush(),
-          new Promise<null>(fertig => setTimeout(() => fertig(null), 3000)),
-        ]);
+        const endpoint = await mitFrist(unsubscribeFromPush());
         if (endpoint) await supabase.from('push_subscriptions').delete().eq('endpoint', endpoint);
       } catch { /* dann bleibt das Abo, bis der Push-Dienst es verwirft */ }
       if (!(await client.abmelden())) {

@@ -110,6 +110,17 @@ describe("App-Anbindung an den eigenen Server", () => {
     assert.equal(offline.error.status, undefined);
     assert.deepEqual(await weg.sitzung(), { art: "unerreichbar" });
 
+    // Hängende Verbindung: nach der Frist "nicht erreichbar", kein endloses Warten
+    const haengt = erstelleServerClient({
+      basis: s.basis,
+      holen: (_adresse, init) => new Promise((_, abgelehnt) => {
+        init.signal.addEventListener("abort", () => abgelehnt(Object.assign(new Error("abgebrochen"), { name: "AbortError" })));
+      }),
+    });
+    const start = Date.now();
+    assert.deepEqual(await haengt.sitzung(50), { art: "unerreichbar" });
+    assert.ok(Date.now() - start < 2000);
+
     // Datenbank weg: 503 ohne Code
     const echt = s.db.query.bind(s.db);
     s.db.query = async (text, werte) => {
@@ -138,6 +149,9 @@ describe("App-Anbindung an den eigenen Server", () => {
     assert.equal(doppelt.error.status, 409);
     const gross = await supabase.storage.from("receipts").upload(`${uuid()}/gross.jpg`, new Blob([new Uint8Array(2 * 1024 * 1024)]));
     assert.equal(gross.error.status, 413, "zu groß: der Ausgang speichert die Ausgabe dann ohne Beleg");
+    // storage.ts wirft den Fehler weiter und zeigt err.message: Das braucht einen echten Error
+    assert.ok(gross.error instanceof Error);
+    assert.match(`Dokument konnte nicht hochgeladen werden: ${gross.error instanceof Error ? gross.error.message : String(gross.error)}`, /zu groß/);
 
     assert.equal((await supabase.storage.from("receipts").remove([pfad])).error, null);
     const fehlt = await supabase.storage.from("receipts").download(pfad);

@@ -18,11 +18,21 @@
  * EventSource, damit die Tests in server/ sie direkt laden können.
  */
 
-export interface ServerFehler {
-  message: string;
-  code?: string;
+/**
+ * Fehler einer Anfrage. Ein echter Error wie bei supabase-js: storage.ts
+ * wirft ihn an manchen Stellen weiter und liest dann `err.message`.
+ */
+export class ServerFehler extends Error {
+  code: string;
   /** HTTP-Status, nur wenn der Server die Anfrage selbst abgelehnt hat (4xx außer 401) */
   status?: number;
+
+  constructor(message: string, code = '', status?: number) {
+    super(message);
+    this.name = 'ServerFehler';
+    this.code = code;
+    if (status !== undefined) this.status = status;
+  }
 }
 
 export interface ServerErgebnis<T> {
@@ -91,7 +101,7 @@ export function erstelleServerClient(optionen: ServerClientOptionen = {}) {
   }
 
   async function fehlerAus(antwort: Response | null, status: number, grund?: string): Promise<ServerFehler> {
-    if (!antwort) return { message: grund ?? NICHT_ERREICHBAR, code: '' };
+    if (!antwort) return new ServerFehler(grund ?? NICHT_ERREICHBAR);
     let meldung = `Der Server antwortet mit ${status}.`;
     let code = '';
     try {
@@ -101,7 +111,7 @@ export function erstelleServerClient(optionen: ServerClientOptionen = {}) {
     } catch { /* keine JSON-Antwort: die allgemeine Meldung reicht */ }
     // 401 und 5xx ohne Status: Für die App ist das "später noch einmal", keine Ablehnung
     const abgelehnt = status >= 400 && status < 500 && status !== 401;
-    return abgelehnt ? { message: meldung, code, status } : { message: meldung, code: '' };
+    return abgelehnt ? new ServerFehler(meldung, code, status) : new ServerFehler(meldung);
   }
 
   const json = (koerper: unknown): RequestInit => ({
@@ -157,12 +167,12 @@ export function erstelleServerClient(optionen: ServerClientOptionen = {}) {
       try {
         daten = (await antwort.json() as { daten: Zeile[] | null }).daten;
       } catch {
-        return { data: null, error: { message: 'Die Antwort des Servers ist unvollständig.', code: '' } };
+        return { data: null, error: new ServerFehler('Die Antwort des Servers ist unvollständig.') };
       }
       if (!this.einzeln) return { data: daten, error: null };
       if (!daten || daten.length !== 1) {
         // wie PostgREST bei .single(): genau eine Zeile erwartet
-        return { data: null, error: { message: 'Genau eine Zeile erwartet.', code: 'PGRST116', status: 406 } };
+        return { data: null, error: new ServerFehler('Genau eine Zeile erwartet.', 'PGRST116', 406) };
       }
       return { data: daten[0], error: null };
     }
@@ -196,7 +206,7 @@ export function erstelleServerClient(optionen: ServerClientOptionen = {}) {
         try {
           return { data: await antwort.blob(), error: null };
         } catch (err: unknown) {
-          return { data: null, error: { message: err instanceof Error ? err.message : String(err), code: '' } };
+          return { data: null, error: new ServerFehler(err instanceof Error ? err.message : String(err)) };
         }
       },
       async remove(pfade: string[]): Promise<ServerErgebnis<{ name: string }[]>> {
@@ -286,15 +296,20 @@ export function erstelleServerClient(optionen: ServerClientOptionen = {}) {
       return () => { beiAnmeldung.delete(rueckruf); };
     },
 
-    async sitzung(): Promise<SitzungsAuskunft> {
-      const { status, antwort } = await ruf('/api/sitzung');
-      if (status === 401) return { art: 'abgemeldet' };
-      if (!antwort || status !== 200) return { art: 'unerreichbar' };
+    /** Mit Frist: Eine hängende Verbindung zählt nach `fristMs` als "nicht erreichbar". */
+    async sitzung(fristMs = 15_000): Promise<SitzungsAuskunft> {
+      const abbruch = new AbortController();
+      const frist = setTimeout(() => abbruch.abort(), fristMs);
       try {
+        const { status, antwort } = await ruf('/api/sitzung', { signal: abbruch.signal });
+        if (status === 401) return { art: 'abgemeldet' };
+        if (!antwort || status !== 200) return { art: 'unerreichbar' };
         const koerper = await antwort.json() as { konto: Konto; push?: { schluessel?: string | null } };
         return { art: 'angemeldet', sitzung: { konto: koerper.konto, pushSchluessel: koerper.push?.schluessel ?? null } };
       } catch {
         return { art: 'unerreichbar' };
+      } finally {
+        clearTimeout(frist);
       }
     },
 
@@ -319,8 +334,12 @@ export function erstelleServerClient(optionen: ServerClientOptionen = {}) {
       return status === 204;
     },
 
-    async passwortAendern(alt: string, neu: string): Promise<{ ok: boolean; fehler?: string }> {
-      const { status, antwort, grund } = await ruf('/api/konto/passwort', json({ alt, neu }));
+    /**
+     * abo: Adresse des Push-Abos dieses Geräts (oder null). Der Server löscht
+     * die Abos der anderen Geräte des Kontos, die damit abgemeldet sind.
+     */
+    async passwortAendern(alt: string, neu: string, abo: string | null = null): Promise<{ ok: boolean; fehler?: string }> {
+      const { status, antwort, grund } = await ruf('/api/konto/passwort', json({ alt, neu, abo }));
       if (status === 200) return { ok: true };
       const f = await fehlerAus(antwort, status, grund);
       return { ok: false, fehler: f.message };

@@ -44,7 +44,7 @@ export class DateiFehler extends Error {
 export function pfadTeile(bereich, pfad) {
   if (!BEREICHE.includes(bereich)) return null;
   const m = PFAD_FORM.exec(String(pfad || ""));
-  if (!m || m[2].includes("..")) return null;
+  if (!m) return null;
   return { bereich, ordner: m[1], datei: m[2] };
 }
 

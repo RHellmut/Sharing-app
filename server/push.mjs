@@ -2,14 +2,17 @@
 // send-notifications: gleiche Regeln, aber als Zeitplan im Server statt
 // als Aufruf von außen.
 //
-// Einmal je Minute: Welche Erinnerung fällt in das Fenster um jetzt? Jede
-// wird einmal an alle angemeldeten Geräte verschickt und in
+// Einmal je Minute: Welche Erinnerung ist seit dem letzten Mal fällig
+// geworden? Jede wird einmal an die Geräte aller nicht gesperrten Konten
+// verschickt und in
 // sent_push_notifications vermerkt. Der Push-Dienst des Geräts (Apple,
 // Google, Mozilla) sieht nur verschlüsselte Nachrichten.
 
 import { sendNotification } from "web-push";
 
-const FENSTER_MS = 10 * 60_000; // ±10 Minuten, wie bisher
+// Eine Erinnerung geht zu ihrer Zeit raus, nicht früher (der Takt ist eine
+// Minute). War der Server gerade aus, wird sie bis zu 10 Minuten nachgeholt.
+const NACHHOLEN_MS = 10 * 60_000;
 
 // Versatz der Ortszeit (Mitteleuropa) zu UTC in Stunden: 2 in der
 // Sommerzeit, sonst 1. Sommerzeit: letzter Sonntag im März, 01:00 UTC, bis
@@ -43,7 +46,7 @@ export function titelFuer(minutenVorher, termin) {
 // Welche Erinnerungen sind jetzt dran? termine: Zeilen aus calendar_events.
 export function faelligeErinnerungen(termine, jetztMs) {
   const versatz = ortszeitVersatz(new Date(jetztMs));
-  const imFenster = (ms) => Number.isFinite(ms) && ms >= jetztMs - FENSTER_MS && ms < jetztMs + FENSTER_MS;
+  const imFenster = (ms) => Number.isFinite(ms) && ms > jetztMs - NACHHOLEN_MS && ms <= jetztMs;
   const faellig = [];
   for (const termin of termine) {
     if (termin.reminder_minutes !== null && termin.reminder_minutes !== undefined) {
@@ -130,7 +133,10 @@ export function erstelleErinnerungen({ db, senden, jetzt = Date.now }) {
           [erinnerung.termin.id, erinnerung.schluessel],
         );
         if (neu.rowCount === 0) continue;
-        const abos = (await db.query("select endpoint, p256dh, auth from public.push_subscriptions")).rows;
+        const abos = (await db.query(
+          "select a.endpoint, a.p256dh, a.auth from public.push_subscriptions a " +
+          "join public.konten k on k.id = a.konto_id where not k.gesperrt",
+        )).rows;
         const nachricht = nachrichtFuer(erinnerung, namen);
         const zugestellt = await sendeAnAbos(db, senden, abos, nachricht);
         verschickt.push({ ...nachricht, zugestellt });

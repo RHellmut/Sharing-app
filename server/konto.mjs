@@ -3,7 +3,8 @@
 //   liste                          alle Konten zeigen
 //   anlegen <name> <person1|person2>   neues Konto, fragt das Passwort ab
 //   passwort <name>                neues Passwort setzen (meldet alle Geräte des Kontos ab)
-//   sperren <name>                 Konto sperren (wirkt sofort)
+//   sperren <name>                 Konto sperren (wirkt sofort; meldet alle Geräte des Kontos ab,
+//                                  auch über ein späteres Entsperren hinaus)
 //   entsperren <name>
 //   servermeldungen <name> <an|aus>    Meldungen des Servers als Push an dieses Konto
 //
@@ -98,6 +99,7 @@ export async function befehl(args, { db, passwort = neuesPasswort, aus = console
   if (was === "passwort") {
     const konto = await holen();
     await konten.passwortSetzen(konto.id, await passwort());
+    await konten.abosLoeschen(konto.id);
     return aus(`Neues Passwort für „${konto.name}“ gesetzt. Alle Geräte dieses Kontos sind abgemeldet.`);
   }
   if (was === "sperren" || was === "entsperren") {

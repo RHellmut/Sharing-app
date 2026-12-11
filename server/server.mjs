@@ -11,6 +11,7 @@
 
 import { createServer } from "node:http";
 import { createReadStream } from "node:fs";
+import { pipeline } from "node:stream";
 import { stat } from "node:fs/promises";
 import { extname, join, normalize, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -23,7 +24,7 @@ import { erstelleDatenbank, schemaAnwenden, wartenAufDatenbank } from "./datenba
 import { DateiFehler, erstelleDateien, pfadTeile } from "./dateien.mjs";
 import { erstelleEreignisse } from "./ereignisse.mjs";
 import { erstelleErinnerungen, erstelleVersand } from "./push.mjs";
-import { MAX_ZEILEN, fuehreAus, istAblehnung } from "./tabellen.mjs";
+import { MAX_FILTERWERTE, fuehreAus, istAblehnung } from "./tabellen.mjs";
 
 const HIER = fileURLToPath(new URL(".", import.meta.url));
 
@@ -65,6 +66,14 @@ const KOPF = {
   "Referrer-Policy": "same-origin",
   "X-Frame-Options": "DENY",
 };
+
+// Schickt eine Datei als Antwort. pipeline schließt die Datei auch dann,
+// wenn der Aufrufer mittendrin abbricht (pipe allein ließe sie offen).
+function sende(strom, antwort) {
+  pipeline(strom, antwort, (f) => {
+    if (f) antwort.destroy();
+  });
+}
 
 class Abbruch extends Error {
   constructor(status, meldung) {
@@ -152,32 +161,30 @@ export function erstelleServer(einst, teile) {
     const name = String(koerper.name ?? "").normalize("NFKC").trim().toLowerCase().slice(0, 64);
     const adresse = `a:${adresseVon(anfrage)}`;
     const kontoSchluessel = `k:${name}`;
-    const warte = bremse.gesperrt(adresse, kontoSchluessel);
-    if (warte) {
-      return fehler(antwort, 429, "Zu viele Fehlversuche. Bitte später noch einmal versuchen.", { warte }, { "Retry-After": String(warte) });
+    // Erst zählen, dann rechnen: siehe erstelleBremse.
+    const versuch = bremse.versuch(adresse, kontoSchluessel);
+    if (versuch.warte) {
+      return fehler(antwort, 429, "Zu viele Fehlversuche. Bitte später noch einmal versuchen.", { warte: versuch.warte }, { "Retry-After": String(versuch.warte) });
     }
     const konto = await konten.pruefen(name, String(koerper.passwort ?? ""));
-    if (!konto) {
-      bremse.fehlversuch(adresse, kontoSchluessel);
-      return fehler(antwort, 401, "Name oder Passwort stimmt nicht.");
-    }
-    bremse.erfolg(adresse, kontoSchluessel);
+    if (!konto) return fehler(antwort, 401, "Name oder Passwort stimmt nicht.");
+    versuch.erfolg();
     json(antwort, 200, { konto: oeffentlich(konto) }, { "Set-Cookie": cookieSetzen(sitzungen.ausstellen(konto), sitzungen.dauer) });
   }
 
   async function passwortAendern(anfrage, antwort, konto) {
     const koerper = await liesJson(anfrage, 16 * 1024);
-    const schluessel = `p:${konto.id}`;
-    const warte = bremse.gesperrt(schluessel);
-    if (warte) return fehler(antwort, 429, "Zu viele Fehlversuche. Bitte später noch einmal versuchen.", { warte });
+    const versuch = bremse.versuch(`p:${konto.id}`);
+    if (versuch.warte) return fehler(antwort, 429, "Zu viele Fehlversuche. Bitte später noch einmal versuchen.", { warte: versuch.warte });
     if (!(await passwortStimmt(String(koerper.alt ?? ""), konto.passwort_hash))) {
-      bremse.fehlversuch(schluessel);
       return fehler(antwort, 403, "Das bisherige Passwort stimmt nicht.");
     }
+    versuch.erfolg();
     if (!passwortErlaubt(koerper.neu)) return fehler(antwort, 400, "Das neue Passwort braucht mindestens 12 Zeichen.");
-    bremse.erfolg(schluessel);
     const hash = await konten.passwortSetzen(konto.id, String(koerper.neu));
     // Alle anderen Geräte dieses Kontos sind damit abgemeldet; dieses bleibt.
+    // Ihre Push-Abos gehen mit: Nur das Abo dieses Geräts (abo) bleibt.
+    await konten.abosLoeschen(konto.id, typeof koerper.abo === "string" && koerper.abo ? koerper.abo : null);
     json(antwort, 200, { ok: true }, {
       "Set-Cookie": cookieSetzen(sitzungen.ausstellen({ ...konto, passwort_hash: hash }), sitzungen.dauer),
     });
@@ -201,8 +208,8 @@ export function erstelleServer(einst, teile) {
     // pfad: /api/dateien/<bereich>/<rest>
     const [bereich, ...rest] = pfad.slice("/api/dateien/".length).split("/");
     if (anfrage.method === "POST" && rest.join("/") === "entfernen") {
-      const koerper = await liesJson(anfrage, 256 * 1024);
-      if (!Array.isArray(koerper.pfade) || koerper.pfade.length > MAX_ZEILEN) return fehler(antwort, 400, "Liste der Dateien fehlt.");
+      const koerper = await liesJson(anfrage, 2 * 1024 * 1024);
+      if (!Array.isArray(koerper.pfade) || koerper.pfade.length > MAX_FILTERWERTE) return fehler(antwort, 400, "Liste der Dateien fehlt.");
       const liste = koerper.pfade.map((p) => pfadTeile(bereich, p));
       if (liste.some((t) => !t)) return fehler(antwort, 400, "Ungültiger Dateipfad.");
       await dateien.entfernen(liste);
@@ -234,8 +241,7 @@ export function erstelleServer(einst, teile) {
         "Content-Disposition": `${offen.anzeigen ? "inline" : "attachment"}; filename="${teile.datei}"`,
         "Cache-Control": "private, no-store",
       });
-      offen.strom.on("error", () => antwort.destroy());
-      return offen.strom.pipe(antwort);
+      return sende(offen.strom, antwort);
     }
     fehler(antwort, 405, "Diese Methode gibt es hier nicht.", {}, { Allow: "GET, PUT" });
   }
@@ -263,9 +269,7 @@ export function erstelleServer(einst, teile) {
       "Cache-Control": pfad.startsWith("/assets/") ? "public, max-age=31536000, immutable" : "no-cache",
     });
     if (anfrage.method === "HEAD") return antwort.end();
-    const strom = createReadStream(ziel);
-    strom.on("error", () => antwort.destroy());
-    strom.pipe(antwort);
+    sende(createReadStream(ziel), antwort);
   }
 
   async function bearbeite(anfrage, antwort) {

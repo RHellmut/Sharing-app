@@ -85,17 +85,18 @@ Das Passwort wird zweimal abgefragt und nicht angezeigt (mindestens 12 Zeichen).
 
 | Befehl | Wirkung |
 |---|---|
-| `passwort <name>` | neues Passwort setzen, z. B. wenn es vergessen wurde. Meldet alle Geräte dieses Kontos ab. |
-| `sperren <name>` / `entsperren <name>` | wirkt sofort, auch auf angemeldete Geräte (z. B. Handy verloren) |
+| `passwort <name>` | neues Passwort setzen, z. B. wenn es vergessen wurde. Meldet alle Geräte dieses Kontos ab und löscht ihre Push-Abos. |
+| `sperren <name>` / `entsperren <name>` | wirkt sofort, auch auf angemeldete Geräte (z. B. Handy verloren). Sperren meldet alle Geräte des Kontos ab und löscht ihre Push-Abos; nach dem Entsperren muss sich jedes Gerät neu anmelden. |
 | `servermeldungen <name> <an\|aus>` | vorgemerkt für Meldungen des Servers als Push, siehe Grenzen |
 
-In der App steht das Konto in den Einstellungen: Passwort ändern (die anderen Geräte des Kontos werden abgemeldet) und Abmelden (entfernt den gespeicherten Datenstand vom Gerät; noch nicht gesendete Ausgaben bleiben im Ausgang).
+In der App steht das Konto in den Einstellungen: Passwort ändern (die anderen Geräte des Kontos werden abgemeldet und bekommen keine Erinnerungen mehr) und Abmelden (entfernt den gespeicherten Datenstand vom Gerät; noch nicht gesendete Ausgaben bleiben im Ausgang).
 
 ## Anmeldung und Schutz
 
 - Ohne Anmeldung gibt es nur die Anmeldeseite, die Dateien der Oberfläche und `/gesundheit`. Daten und Dateien liefert der Server nur mit gültigem Cookie.
-- Das Cookie (`__Host-sitzung`) ist für Skripte nicht lesbar, gilt nur über HTTPS und 90 Tage; bei Benutzung wird es nach der Hälfte der Zeit erneuert. Es hängt am Passwort: Ein neues Passwort macht alle alten Cookies ungültig.
-- Nach 5 falschen Passwörtern für ein Konto oder von einer Adresse ist die Anmeldung dafür 15 Minuten gesperrt, insgesamt nach 30. Angemeldete Geräte arbeiten weiter.
+- Das Cookie (`__Host-sitzung`) ist für Skripte nicht lesbar, gilt nur über HTTPS und 90 Tage; bei Benutzung wird es nach der Hälfte der Zeit erneuert. Es hängt am Passwort und an der Sitzungsnummer des Kontos: Ein neues Passwort und Sperren machen alle alten Cookies ungültig, auch über ein späteres Entsperren hinaus.
+- Nach 5 falschen Passwörtern für ein Konto oder von einer Adresse ist die Anmeldung dafür 15 Minuten gesperrt, insgesamt nach 30. Gezählt wird vor der Prüfung des Passworts, also auch bei vielen gleichzeitigen Versuchen. Angemeldete Geräte arbeiten weiter.
+- Erinnerungen gehen nur an Geräte nicht gesperrter Konten, zur eingestellten Zeit (der Takt ist eine Minute). War der Server gerade aus, holt er bis zu 10 Minuten nach.
 - Schreibende Anfragen nimmt der Server nur von der eigenen Seite an (Prüfung von `Origin` und `Sec-Fetch-Site`).
 - Tabellen, Spalten und Aktionen stehen in einer festen Liste (`server/tabellen.mjs`); sie entspricht den bisherigen RLS-Regeln. Werte gehen immer als Parameter in die Abfrage.
 - Hochgeladene Dateien liefert der Server nur als PDF oder Bild zur Anzeige aus, alles andere als Download. Eine hochgeladene HTML-Datei läuft so nie als Seite der App.
@@ -155,6 +156,8 @@ Solange beide Betriebsarten leben, kommt jede Schemaänderung an zwei Stellen: a
 
 - **Push auf dem iPhone** läuft immer über den Push-Dienst von Apple, auf Android über den von Google. Der Inhalt ist verschlüsselt (Web Push); die Dienste sehen nur, dass und wann eine Nachricht kommt.
 - **Passwort vergessen:** kein Zurücksetzen per Mail, nur über `konto.mjs passwort`.
+- **Abmelden gilt für das Gerät:** Der Server merkt sich keine Sitzungen. Abmelden löscht das Cookie auf dem Gerät; ein vorher kopiertes Cookie gilt weiter, bis das Passwort geändert oder das Konto gesperrt wird. Ist ein Gerät weg oder in fremden Händen: `sperren` oder `passwort`.
+- **Umstellung:** Welche Erinnerungen Supabase schon verschickt hat, wird nicht übernommen. Eine Erinnerung, die in den 10 Minuten vor dem ersten Start fällig war, kann einmal doppelt kommen.
 - **Bremse im Arbeitsspeicher:** Nach einem Neustart des Containers beginnt die Zählung der Fehlversuche neu. Wer den Namen eines Kontos kennt, kann dessen Anmeldung mit falschen Passwörtern für 15 Minuten sperren; angemeldete Geräte merken davon nichts.
 - **Meldungen des Servers als Push** (Webhook für Überwachung): noch nicht enthalten. Vorgemerkt ist dafür nur der Schalter `servermeldungen` am Konto.
 - **Links auf Dateien ohne Anmeldung** gibt es nicht. `createSignedUrl` liefert die geschützte Adresse; die App nutzt das nicht.

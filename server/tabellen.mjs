@@ -75,6 +75,8 @@ export const TABELLEN = {
 };
 
 export const MAX_ZEILEN = 500;
+// Ein Kassensturz löscht alle Ausgaben seines Zeitraums in einem Zug.
+export const MAX_FILTERWERTE = 10_000;
 
 // Fehler, den die App als "Server lehnt ab" erkennt (SQLSTATE mit 5 Zeichen).
 export class Ablehnung extends Error {
@@ -115,14 +117,14 @@ function filterSql(def, filter, werte, tabelle) {
   for (const eintrag of filter) {
     if (!Array.isArray(eintrag) || eintrag.length !== 3) throw ungueltig("Filter hat die falsche Form.");
     const [art, spalte, wert] = eintrag;
-    const typ = def.schluessel[spalte];
+    const typ = Object.hasOwn(def.schluessel, spalte) ? def.schluessel[spalte] : null;
     if (!typ) throw verboten(`In ${tabelle} lässt sich nicht nach „${spalte}“ filtern.`);
     if (art === "eq") {
       if (wert === null || typeof wert === "object") throw ungueltig("Filterwert fehlt.");
       werte.push(String(wert));
       teile.push(`${spalte} = $${werte.length}::${typ}`);
     } else if (art === "in") {
-      if (!Array.isArray(wert) || wert.length > MAX_ZEILEN) throw ungueltig("Filterliste fehlt oder ist zu lang.");
+      if (!Array.isArray(wert) || wert.length > MAX_FILTERWERTE) throw ungueltig("Filterliste fehlt oder ist zu lang.");
       werte.push(wert.map(String));
       teile.push(`${spalte} = any($${werte.length}::${typ}[])`);
     } else {

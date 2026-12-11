@@ -118,6 +118,7 @@ create table if not exists public.konten (
   passwort_hash   text        not null,                 -- scrypt:<Salz>:<Hash>
   gesperrt        boolean     not null default false,
   servermeldungen boolean     not null default false,   -- bekommt Meldungen des Servers als Push
+  sitzung_nr      integer     not null default 0,       -- steigt beim Sperren und Entsperren: alte Cookies gelten nicht mehr
   created_at      timestamptz not null default now()
 );
 

@@ -3,6 +3,7 @@
 
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
+import { readdir, readlink } from "node:fs/promises";
 
 import { PASSWORT, SCHLUESSEL, geraet, starteServer, uuid } from "./pruefhilfe.mjs";
 import { erstelleBremse } from "./anmeldung.mjs";
@@ -95,7 +96,33 @@ describe("Anmeldung", () => {
     assert.equal((await g.ruf("/api/sitzung")).status, 401);
     assert.equal((await geraet(s.basis).anmelden("gast")).status, 401);
     await s.konten.sperren(konto.id, false);
+    assert.equal((await g.ruf("/api/sitzung")).status, 401, "das alte Cookie gilt auch nach dem Entsperren nicht mehr");
+    assert.equal((await g.anmelden("gast")).status, 200, "neu anmelden geht wieder");
     assert.equal((await g.ruf("/api/sitzung")).status, 200);
+  });
+
+  test("Sperren und Passwort ändern nehmen die Push-Abos der abgemeldeten Geräte mit", async () => {
+    await s.konten.anlegen({ name: "pushtest", person: "person1", passwort: PASSWORT });
+    const konto = await s.konten.nachName("pushtest");
+    const abos = async () => (await s.db.query(
+      "select endpoint from public.push_subscriptions where konto_id = $1 order by endpoint", [konto.id],
+    )).rows.map((z) => z.endpoint);
+    const eins = geraet(s.basis);
+    const zwei = geraet(s.basis);
+    await eins.anmelden("pushtest");
+    await zwei.anmelden("pushtest");
+    const abo = (endpoint) => ({ tabelle: "push_subscriptions", aktion: "upsert", werte: { endpoint, p256dh: "p", auth: "a" } });
+    await eins.db(abo("https://push.example/eins"));
+    await zwei.db(abo("https://push.example/zwei"));
+    assert.deepEqual(await abos(), ["https://push.example/eins", "https://push.example/zwei"]);
+
+    const neu = PASSWORT + "-neu";
+    const gut = await eins.ruf("/api/konto/passwort", { methode: "POST", json: { alt: PASSWORT, neu, abo: "https://push.example/eins" } });
+    assert.equal(gut.status, 200);
+    assert.deepEqual(await abos(), ["https://push.example/eins"], "nur das Abo des Geräts bleibt, das geändert hat");
+
+    await s.konten.sperren(konto.id, true);
+    assert.deepEqual(await abos(), [], "ein gesperrtes Konto hat keine Abos mehr");
   });
 
   test("Passwort ändern: altes Passwort nötig, andere Geräte abgemeldet, dieses bleibt", async () => {
@@ -160,6 +187,35 @@ describe("Bremse und Einstellungen", () => {
       assert.equal(andere.status, 200, "ein anderes Konto von einer anderen Adresse geht weiter");
       uhr.jetzt += 16 * 60 * 1000;
       assert.equal((await geraet(s.basis).anmelden("rene")).status, 200);
+    } finally {
+      await s.schliessen();
+    }
+  });
+
+  test("viele gleichzeitige Fehlversuche kommen nicht über die Grenze", async () => {
+    const s = await starteServer();
+    try {
+      await s.konten.anlegen({ name: "rene", person: "person1", passwort: PASSWORT });
+      let geprueft = 0;
+      const echt = s.konten.pruefen.bind(s.konten);
+      s.konten.pruefen = (...args) => { geprueft += 1; return echt(...args); };
+      const antworten = await Promise.all(Array.from({ length: 40 }, (_, i) =>
+        geraet(s.basis).ruf("/api/anmelden", {
+          methode: "POST", json: { name: "rene", passwort: "falsch-falsch-" + i }, kopf: { "X-Forwarded-For": `203.0.113.${i}` },
+        })));
+      assert.equal(geprueft, 5, "nur 5 Passwörter wurden überhaupt geprüft");
+      assert.equal(antworten.filter((a) => a.status === 401).length, 5);
+      assert.equal(antworten.filter((a) => a.status === 429).length, 35);
+    } finally {
+      await s.schliessen();
+    }
+  });
+
+  test("eine richtige Anmeldung zählt nicht als Fehlversuch", async () => {
+    const s = await starteServer();
+    try {
+      await s.konten.anlegen({ name: "rene", person: "person1", passwort: PASSWORT });
+      for (let i = 0; i < 40; i++) assert.equal((await geraet(s.basis).anmelden("rene")).status, 200, `Anmeldung ${i + 1}`);
     } finally {
       await s.schliessen();
     }
@@ -267,6 +323,19 @@ describe("Tabellen", () => {
     assert.deepEqual(rest.daten.map((z) => z.id), [drei[2]]);
   });
 
+  test("ein Kassensturz mit mehr als 500 Ausgaben lässt sich löschen", async () => {
+    const viele = Array.from({ length: 1200 }, () => uuid());
+    for (let i = 0; i < viele.length; i += 400) {
+      const a = await g.db({ tabelle: "expenses", aktion: "insert", werte: viele.slice(i, i + 400).map((id) => AUSGABE({ id })) });
+      assert.equal(a.status, 200);
+    }
+    const weg = await g.db({ tabelle: "expenses", aktion: "delete", filter: [["in", "id", viele]], spalten: "receipt_path" });
+    assert.equal(weg.status, 200);
+    assert.equal(weg.daten.length, 1200);
+    const zuViele = await g.db({ tabelle: "expenses", aktion: "delete", filter: [["in", "id", Array.from({ length: 10_001 }, () => uuid())]] });
+    assert.equal(zuViele.fehler?.code, "22023");
+  });
+
   test("sortieren: Ausgaben neueste zuerst", async () => {
     const a = AUSGABE({ created_at: "2030-01-01T00:00:00.000Z" });
     const b = AUSGABE({ created_at: "2030-01-02T00:00:00.000Z" });
@@ -304,6 +373,8 @@ describe("Tabellen", () => {
       { tabelle: "expenses", aktion: "insert", werte: { "id) select 1 --": 1 } },
       { tabelle: "__proto__", aktion: "select" },
       { tabelle: "constructor", aktion: "select" },
+      { tabelle: "expenses", aktion: "select", filter: [["eq", "constructor", "x"]] },
+      { tabelle: "expenses", aktion: "select", filter: [["in", "__proto__", ["x"]]] },
     ]) {
       const a = await g.db(anfrage);
       assert.equal(a.fehler?.code, "42501", JSON.stringify(anfrage));
@@ -450,7 +521,7 @@ describe("Dateien", () => {
     const id = uuid();
     for (const pfad of [
       `geheim/${id}/a.pdf`, `receipts/${id}/../../../etc/passwd`, `receipts/${id}/..%2f..%2fx`, `receipts/nicht-uuid/a.pdf`,
-      `receipts/${id}/.versteckt`, `receipts/${id}/a/b.pdf`, `receipts/${id}/`, `receipts/${id}/a b.pdf`, `receipts/${id}/a..b`,
+      `receipts/${id}/.versteckt`, `receipts/${id}/a/b.pdf`, `receipts/${id}/`, `receipts/${id}/a b.pdf`, `receipts/${id}/..`,
       `receipts/..%2f.eingang/x`,
     ]) {
       const lesen = await g.ruf("/api/dateien/" + pfad);
@@ -460,6 +531,43 @@ describe("Dateien", () => {
     }
     const weg = await g.ruf("/api/dateien/receipts/entfernen", { methode: "POST", json: { pfade: ["../../x"] } });
     assert.equal(weg.status, 400);
+  });
+
+  test("zwei Punkte mitten im Dateinamen sind erlaubt", async () => {
+    const pfad = `documents/${uuid()}/Brief_v1..2.pdf`;
+    assert.equal((await laden(pfad, "inhalt")).status, 201);
+    assert.equal(await (await g.ruf("/api/dateien/" + pfad)).text(), "inhalt");
+  });
+
+  test("ein abgebrochener Abruf lässt keine Datei offen", { skip: process.platform !== "linux" }, async () => {
+    const t = await starteServer({ maxDateiBytes: 16 * 1024 * 1024 });
+    try {
+      await t.konten.anlegen({ name: "rene", person: "person1", passwort: PASSWORT });
+      const h = geraet(t.basis);
+      await h.anmelden("rene");
+      const pfad = `documents/${uuid()}/gross.pdf`;
+      const hoch = await h.ruf("/api/dateien/" + pfad, { methode: "PUT", koerper: Buffer.alloc(8 * 1024 * 1024, 7), kopf: { "Content-Type": "application/pdf" } });
+      assert.equal(hoch.status, 201);
+      const offene = async () => {
+        let zahl = 0;
+        for (const name of await readdir("/proc/self/fd")) {
+          const ziel = await readlink("/proc/self/fd/" + name).catch(() => "");
+          if (ziel.endsWith("/gross.pdf")) zahl += 1;
+        }
+        return zahl;
+      };
+      for (let i = 0; i < 10; i++) {
+        const abbruch = new AbortController();
+        const a = await fetch(t.basis + "/api/dateien/" + pfad, { headers: { Cookie: h.cookie() }, signal: abbruch.signal });
+        assert.equal(a.status, 200);
+        abbruch.abort();
+        await a.arrayBuffer().catch(() => {});
+      }
+      for (let i = 0; i < 50 && (await offene()) > 0; i++) await new Promise((fertig) => setTimeout(fertig, 20));
+      assert.equal(await offene(), 0);
+    } finally {
+      await t.schliessen();
+    }
   });
 
   test("ohne Anmeldung keine Datei", async () => {

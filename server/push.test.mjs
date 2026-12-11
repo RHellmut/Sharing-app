@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
 
 import { erstelleErinnerungen, faelligeErinnerungen, nachrichtFuer, ortszeitVersatz, titelFuer } from "./push.mjs";
+import { erstelleKonten } from "./anmeldung.mjs";
 import { neueDatenbank, uuid } from "./pruefhilfe.mjs";
 
 const utc = (text) => Date.parse(text);
@@ -23,8 +24,9 @@ describe("Zeitrechnung", () => {
     const termin = { id: "a", title: "Zahnarzt", date: "2026-12-11", time_start: "18:00:00", person: "person1", reminder_minutes: 30, reminder_at: null };
     // 18:00 Ortszeit im Winter = 17:00 UTC, Erinnerung um 16:30 UTC
     assert.equal(faelligeErinnerungen([termin], utc("2026-12-11T16:30:00Z")).length, 1);
-    assert.equal(faelligeErinnerungen([termin], utc("2026-12-11T16:21:00Z")).length, 1, "9 Minuten vorher: im Fenster");
-    assert.equal(faelligeErinnerungen([termin], utc("2026-12-11T16:19:00Z")).length, 0, "11 Minuten vorher: noch nicht");
+    assert.equal(faelligeErinnerungen([termin], utc("2026-12-11T16:29:00Z")).length, 0, "eine Minute vorher: noch nicht");
+    assert.equal(faelligeErinnerungen([termin], utc("2026-12-11T16:30:59Z")).length, 1, "im nächsten Takt danach");
+    assert.equal(faelligeErinnerungen([termin], utc("2026-12-11T16:39:00Z")).length, 1, "9 Minuten danach: wird nachgeholt");
     assert.equal(faelligeErinnerungen([termin], utc("2026-12-11T16:41:00Z")).length, 0, "11 Minuten danach: vorbei");
     assert.deepEqual(faelligeErinnerungen([termin], utc("2026-12-11T16:30:00Z"))[0].schluessel, "m30");
   });
@@ -83,9 +85,16 @@ describe("Durchgang", () => {
       [id],
     );
     await db.query("insert into public.calendar_events (id, title, date, person) values ($1, 'ohne Erinnerung', '2026-12-11', 'both')", [uuid()]);
+    const konten = erstelleKonten(db);
+    const rene = await konten.anlegen({ name: "rene", person: "person1", passwort: "ein-langes-passwort-1" });
+    const gast = await konten.anlegen({ name: "gast", person: "person2", passwort: "ein-langes-passwort-2" });
     for (const endpoint of ["https://push.example/a", "https://push.example/b", "https://push.example/erloschen", "https://push.example/gestoert"]) {
-      await db.query("insert into public.push_subscriptions (endpoint, p256dh, auth) values ($1, 'p', 'a')", [endpoint]);
+      await db.query("insert into public.push_subscriptions (endpoint, p256dh, auth, konto_id) values ($1, 'p', 'a', $2)", [endpoint, rene.id]);
     }
+    // Gesperrtes Konto und Abo ohne Konto: bekommen nichts
+    await db.query("insert into public.push_subscriptions (endpoint, p256dh, auth, konto_id) values ('https://push.example/gesperrt', 'p', 'a', $1)", [gast.id]);
+    await db.query("update public.konten set gesperrt = true where id = $1", [gast.id]);
+    await db.query("insert into public.push_subscriptions (endpoint, p256dh, auth) values ('https://push.example/herrenlos', 'p', 'a')");
     const gesendet = [];
     const senden = async (abo, nachricht) => {
       if (abo.endpoint.endsWith("erloschen")) throw Object.assign(new Error("weg"), { statusCode: 410 });
@@ -99,7 +108,7 @@ describe("Durchgang", () => {
     assert.equal(erster.length, 1);
     assert.deepEqual(erster[0], { title: "⏰ In 30 Min: Zahnarzt", body: "18:00 Uhr · Eins", tag: `event-${id}-m30`, zugestellt: 2 });
     assert.deepEqual(gesendet.map(([e]) => e).sort(), ["https://push.example/a", "https://push.example/b"]);
-    const abos = (await db.query("select endpoint from public.push_subscriptions order by endpoint")).rows.map((z) => z.endpoint);
+    const abos = (await db.query("select endpoint from public.push_subscriptions where konto_id = $1 order by endpoint", [rene.id])).rows.map((z) => z.endpoint);
     assert.deepEqual(abos, ["https://push.example/a", "https://push.example/b", "https://push.example/gestoert"],
       "410 löscht das Abo, eine Störung nicht");
 
